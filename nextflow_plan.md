@@ -452,3 +452,41 @@ None outstanding. Future work, outside this plan:
   `reference/`);
 - containerise (Apptainer image from `envs/phipseq.lock.yml` + bioconda
   tool versions).
+
+## 13. Implementation log: where the build differs from this plan
+
+Recorded as the work goes; the sections above remain the agreed plan.
+
+1. **Lanes differ between samples; the committed config never matched the
+   baseline.** In the FASTQ folder, 29 samples exist only on L001–L003 and
+   `PhIP_Seq1_35`/`_36` only on L006. The baseline was made with
+   L001+L002+L003 for the 29: for `PhIP_Seq1_14`, the three lanes hold
+   7,613,625 + 7,589,066 + 7,535,099 = 22,737,790 read pairs, exactly its
+   `cutadapt.log` total. The last two samples were then run with `["L006"]`,
+   which is what got committed to `run_params.json` (so the README's "one
+   lane (L006)" is wrong). The pipeline therefore detects each sample's lanes
+   from its FASTQ files by default. `--lanes` still forces an explicit
+   list. Lane order cannot change counts.
+2. **`summarize.py` and `top_peptides.py` are subcommand tools**
+   (`count-matrix` / `qc-summary` / `core-figures`; `heatmap` / `tables`)
+   rather than separate files. Each subcommand is still its own process,
+   and the shared functions stay in one place. The planned
+   `phipseq_peptides.py` helper module is not needed.
+3. **Function-level old-vs-new unit tests were replaced by a stronger
+   check.** Each ported tool was run on the real PhIP_Seq1 data and its
+   output compared with `phipseq_lib2` byte for byte. This covered the
+   reference FASTA/metadata, all four matrix/QC CSVs, both top-abundant
+   tables and all 39 figure files (PNGs and `pca_scores.csv`), and all
+   were identical.
+4. **No nf-schema or nf-test.** Validation is in `main.nf`; it checks the
+   same things before any job is submitted. nf-test is not installed on
+   the cluster, and installing tools was out of scope. The equivalence
+   tests use `tests/compare_outputs.py` instead.
+5. **The protected-`--outdir` check also runs at config time.** Nextflow
+   creates `<outdir>/pipeline_info/` before `main.nf` runs. An early
+   check in `main.nf` alone therefore let a refused run leave report
+   files in the protected folder. This happened once, in `phipseq_lib2`;
+   the 4 files were removed straight away and nothing else was touched.
+   The reports are now disabled when `--outdir` is protected.
+6. **The test set has 7 samples, not 6.** `PhIP_Seq1_35` (L006 only) was
+   added, so the single-lane path is tested alongside lane merging.
