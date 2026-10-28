@@ -1,296 +1,270 @@
 # Plan: converting the PhIP-seq pipeline to Nextflow
 
-Status: **draft for review**. Branch: `nextflow` (from `nemo` @ `ad95395`).
+Status: **revision 2, after review**. Branch: `nextflow` (from `nemo` @
+`ad95395`), local only; not to be pushed until you're ready.
+
+Decisions from the review of revision 1:
+
+| Topic | Decision |
+|---|---|
+| Python scripts | Rewritten into the pipeline: CLI tools in `bin/` driven by Nextflow processes. No copying or shimming of the old scripts. |
+| Per-sample work | Split into separate steps (merge lanes → trim → align → count). |
+| Software | HPC modules + the existing `phipseq` conda env. Containers are future work. |
+| SLURM | `ncpu` partition, no account. |
+| Baseline | `phipseq_lib2/` is the reference result set. |
+| Location | Pipeline at the repo root. Old pipeline and deprecated files removed in a final clean-up phase, once all tests pass. |
+| Git | Commit locally on `nextflow`; you push. |
 
 ## 1. Goal and scope
 
-Re-implement the current script-based pipeline (README "Script running
-order", steps 1–5) as a Nextflow DSL2 pipeline that:
+Re-implement steps 1–5 of the current pipeline (README "Script running
+order") as a Nextflow DSL2 pipeline. It should:
 
-- takes the same inputs (raw paired-end FASTQ, the two library source
-  files, the `reference/*.json` config and the two sample sheets);
-- processes them **identically**: same tools, same versions, same command
-  lines, same Python code;
-- writes the same files, in the same layout as today's `run_dir`, so that
-  every output can be checked against the existing PhIP_Seq1 run in
-  `phipseq_lib2/`.
+- take the same inputs (raw paired-end FASTQ, the two library source files,
+  the sample sheets and the current parameter values);
+- process them **identically**: same tools, same versions, same command
+  lines, same numerical logic;
+- write the same files in the same layout as today's `run_dir`, so every
+  output can be compared with `phipseq_lib2/`.
 
-**In scope:** `build_reference.py`, `build_index.sbatch`, `run_sample.sh`
-(merge lanes → cutadapt → bowtie2 → counts), `summarize.py`,
-`completeness_figures.py`, `evenness_summary_figure.py`,
-`overview_figure.py`, `top_peptides.py`.
+**In scope:** reference build, index build, per-sample trim, align and
+count, count matrix + filtering, `qc_summary.csv`, all QC figures (all
+samples and per IP), top-variable heatmaps and top-abundant tables.
 
-**Out of scope (for now):** `differential_enrichment.py` /
-`differential.sbatch`. The design leaves room to add it later as one more
-process on `count_matrix.csv`.
+**Out of scope (for now):** differential enrichment
+(`differential_enrichment.py`). It is not ported in this work. Section 10
+covers what that means for the clean-up.
 
-**Constraint:** no existing file is modified. Everything new is added
-alongside the current scripts on the `nextflow` branch, and the current
-SLURM workflow keeps working unchanged.
+**Constraint while building:** no existing file is modified until the
+clean-up phase (M7). The old SLURM pipeline must keep working on the branch
+until the Nextflow pipeline has passed all equivalence tests, because it is
+also the means of producing the small-test-set baseline (section 8).
 
-## 2. How the current steps map to Nextflow processes
+## 2. Rewriting the Python into the pipeline
 
-| Current step | Nextflow process | Tool / script | Parallelism |
+### Principle: change the I/O layer, keep the analysis code identical
+
+Today each script reads JSON config at import time and reads and writes
+fixed locations under `run_dir` (via `Path(__file__)` + `paths.json`).
+The rewrite:
+
+1. **Moves the analysis into `bin/`** as executable tools
+   (`#!/usr/bin/env python3`, `chmod +x`). Nextflow puts `bin/` on `PATH`
+   in every task.
+2. **Replaces every module-level path constant and JSON read** with an
+   `argparse` interface. Inputs, outputs and tunables are explicit flags,
+   filled in by the Nextflow process from pipeline params. No tool reads
+   `paths.json` or knows about `run_dir`.
+3. **Ports the computation and plotting functions verbatim.** This covers
+   CPM, Gini, Lorenz, Shannon, Hurlbert rarefaction, binomial thinning,
+   PCA, clustering, label shortening, colour/style/order logic and every
+   matplotlib call. The only edits are where a function used a
+   module-level constant; it now receives that value as an argument. No
+   refactoring "while we're here": any behaviour change, however small,
+   breaks the equivalence check. Improvements are later, separate work.
+4. **Keeps the repo's commenting convention** (line-by-line comments for an
+   intermediate Python programmer, a what-in/what-out block per function),
+   carried over with the code.
+5. **Shared code becomes importable helper modules in `bin/`**
+   (`phipseq_samples.py`, from `sample_groups.py`; `phipseq_filters.py`,
+   from `count_filters.py`). Python puts the running script's directory on
+   `sys.path`, so `bin/` tools can import them. `count_filters.py`
+   currently reads `filter_params.json` at import; the port turns its
+   thresholds into function arguments. `sample_groups.load_samples()`
+   currently reads `sys.argv[1:3]`; it becomes
+   `load_samples(samples_tsv, samples_meta_csv, treatment_color_overrides)`.
+
+### Splitting the aggregation into processes
+
+`summarize.py` currently does four jobs in one script. Each becomes its
+own tool and process, and the figure processes fan out per figure group
+(all samples, IP4, IP5, …). Each group is drawn independently in the
+current code (the `figure_groups()` loop), so running groups as separate
+tasks is natural. Every task receives the **full** sample sheets, so
+treatment colours, sample order and replicate numbering are computed
+exactly as now. Only the subset being drawn changes.
+
+| New tool (`bin/`) | Ported from | Outputs | Runs |
 |---|---|---|---|
-| `build_reference.py` | `BUILD_REFERENCE` | existing script, run unmodified | once |
-| `build_index.sbatch` | `BUILD_INDEX` | `bowtie2-build` (same command) | once |
-| `run_sample.sh` merge + trim | `CUTADAPT` | `cat` lanes → `cutadapt` (same flags) | per sample |
-| `run_sample.sh` align + count | `ALIGN_COUNT` | `bowtie2 \| samtools view \| cut \| sort \| uniq -c \| awk` (same pipe) | per sample |
-| `summarize.py` | `SUMMARIZE` | existing script, run unmodified | once, after all samples |
-| `completeness_figures.py` | `COMPLETENESS_FIGURES` | existing script, run unmodified | after `SUMMARIZE` |
-| `evenness_summary_figure.py` | `EVENNESS_FIGURE` | existing script, run unmodified | after `SUMMARIZE` |
-| `overview_figure.py` | `OVERVIEW_FIGURE` | existing script, run unmodified | after `SUMMARIZE` |
-| `top_peptides.py` | `TOP_PEPTIDES` | existing script, run unmodified | after `SUMMARIZE` |
+| `build_reference.py` | `build_reference.py` | `combined_peptides.fasta`, `combined_metadata.csv` | once |
+| `build_count_matrix.py` | `summarize.py` steps 1–2 (`check_counts_files`, `load_counts`, `build_matrix`, matrix filter) | `count_matrix.csv`, `count_matrix_filtered.csv`, `filter_report.csv` | once |
+| `qc_summary.py` | `summarize.py` steps 3–4 (log parsing, per-sample QC metrics) | `qc_summary.csv` | once |
+| `core_qc_figures.py` | `summarize.py` step 5 (rank-abundance, Lorenz, batch correlation, Shannon, PCA) | `rank_abundance.png`, `lorenz_curves.png`, `batch_correlation_<lib>.png`, `shannon_entropy.png`, `pca_samples.png`, `pca_scores.csv` | per group |
+| `completeness_figures.py` | `completeness_figures.py` | `coverage_bar.png`, `rarefaction_curves{,_min10}.png`, `detection_histogram.png` | per group |
+| `evenness_figure.py` | `evenness_summary_figure.py` | `evenness_summary.png` | per group |
+| `overview_figure.py` | `overview_figure.py` | `overview_all_samples.png` | per group |
+| `top_variable_heatmap.py` | `top_peptides.py` (heatmap part) | `top_variable_heatmap.png` | per group |
+| `top_abundant_tables.py` | `top_peptides.py` (table part) | `top_abundant_peptides.csv`, `top_abundant_peptides_wide.csv` | once |
 
-The four step-5 scripts don't depend on each other and write
-non-overlapping files, so Nextflow can run them in parallel. Today they run
-one after another in `summarize.sbatch`.
+Each figure tool takes `--group <all|IP4|…>` and writes into its working
+directory. `publishDir` routes `all` to `results/figures/` and `<ip>` to
+`results/figures/<ip>/`, matching today's layout. Helpers shared by both
+`top_peptides` tools (`short_name`, `peptide_label`, `cpm_matrix`,
+`draw_peptide_heatmap`) go into a third helper module,
+`phipseq_peptides.py`.
 
-```mermaid
-flowchart TD
-    XLSX[CoV .xlsx] --> BR[BUILD_REFERENCE]
-    CSV[Vir3 .csv] --> BR
-    BR -->|combined_peptides.fasta| BI[BUILD_INDEX]
-    BR -->|combined_metadata.csv| SUM
-    SS[samples.tsv + run_params.json lanes] --> CH[(sample channel)]
-    FQ[raw FASTQ] --> CH
-    CH --> CA[CUTADAPT per sample]
-    AD[adapters.json] --> CA
-    CA --> AC[ALIGN_COUNT per sample]
-    BI --> AC
-    AC -->|counts.tsv + logs, collected| SUM[SUMMARIZE]
-    CA -->|cutadapt.log| SUM
-    SUM -->|count_matrix.csv| CF[COMPLETENESS_FIGURES]
-    SUM --> EV[EVENNESS_FIGURE]
-    SUM --> OV[OVERVIEW_FIGURE]
-    SUM -->|+ count_matrix_filtered.csv| TP[TOP_PEPTIDES]
-```
+Stderr progress and QC messages are kept as they are now, and Nextflow
+publishes them as per-task logs. This includes the matrix-filter report,
+the QC table, "Skipping PCA …" and missing-log warnings.
 
-## 3. Key design decision: running the Python scripts unchanged
+## 3. Per-sample processing: one step per process
 
-### The problem
+`run_sample.sh` is replaced by four processes with the same commands and
+flags:
 
-Every Python script finds its config and data like this:
+| Process | Module | Command (equivalent to `run_sample.sh`) | Output |
+|---|---|---|---|
+| `MERGE_LANES` | – | `cat <lane files in configured lane order> > <tc_id>_R{1,2}.merged.fastq.gz` (per mate) | merged FASTQ pair |
+| `CUTADAPT` | `cutadapt/4.2-GCCcore-11.3.0` | `cutadapt -j 2 -g <R1 adapter> -G <R2 adapter> --discard-untrimmed -o R1.trimmed.fastq.gz -p R2.trimmed.fastq.gz <merged R1> <merged R2> > cutadapt.log 2>&1` | trimmed pair + `cutadapt.log` |
+| `BOWTIE2_ALIGN` | `Bowtie2/2.5.4-GCC-14.2.0`, `SAMtools/1.22.1-GCC-14.2.0` | `bowtie2 -p 4 -x <index>/combined -1 … -2 … --no-unal 2> bowtie2.log \| samtools view -b -o <tc_id>.bam -` | BAM (aligned records only) + `bowtie2.log` |
+| `COUNT_PEPTIDES` | `SAMtools/1.22.1-GCC-14.2.0` | `samtools view -F 4 -f 64 <tc_id>.bam \| cut -f3 \| sort \| uniq -c \| awk '{print $2"\t"$1}' > counts.tsv` | `counts.tsv` |
 
-```python
-PROJECT_DIR = Path(__file__).resolve().parent.parent
-_paths = json.loads((PROJECT_DIR / "reference" / "paths.json").read_text())
-RUN_DIR = Path(_paths["run_dir"])        # reads from + writes to here
-```
+Notes:
 
-`sample_groups.load_samples()` also reads the sample sheets from
-`sys.argv[1]` and `sys.argv[2]`, or falls back to `<repo>/reference/`. None
-of the scripts takes input or output paths on the command line.
+- **Counts are unchanged by the split.** Today the bowtie2 SAM stream
+  passes straight to `samtools view -F 4 -f 64`. Writing that stream to BAM
+  first and filtering afterwards selects exactly the same records. The BAM
+  is an intermediate and is published only with `--save_bam` (off by
+  default, to match the baseline layout).
+- **Thread flags stay as now** (`cutadapt -j 2`, `bowtie2 -p 4`, from the
+  `cutadapt_threads`/`bowtie_threads` params) so command lines are
+  identical. SLURM CPU requests match them.
+- **Lane merging:** with more than one lane, `cat` exactly as now. With one
+  lane (the current run, `L006`), the process passes the file through
+  instead of making a byte-identical copy, which saves several GB per
+  sample.
+- All processes run under `bash -euo pipefail`. Today's script uses the
+  same settings.
+- `--subsample_reads N` (dev/test only) is kept as a `MERGE_LANES` option.
+  It is written so that `head` closing the pipe early doesn't count as a
+  failure, which fixes the known SIGPIPE bug. Full runs never take this
+  path.
 
-### Recommended approach (Phase 1): a "shim layout" in each task directory
-
-Each Python process builds a throw-away copy of the repo layout inside its
-Nextflow work directory and runs the **unmodified** script there:
-
-```
-<task work dir>/
-├── scripts/            # COPIED (not symlinked) from ${projectDir}/scripts
-├── reference/          # filter/figure/build params JSON (staged),
-│   └── paths.json      # GENERATED: run_dir = "$PWD/run", staged source files
-└── run/
-    ├── reference/combined_metadata.csv        # staged input
-    └── results/
-        ├── <tc_id>/{counts.tsv,cutadapt.log,bowtie2.log}   # staged inputs (SUMMARIZE)
-        ├── count_matrix*.csv                   # staged inputs (figure steps)
-        └── ... outputs written here by the script, collected by Nextflow
-```
-
-**Critical safety point:** the scripts call `.resolve()`, which **follows
-symlinks**. Nextflow stages inputs as symlinks by default. If the scripts
-were symlinked, `PROJECT_DIR` would resolve to the real repo checkout and
-the script would read the real `paths.json`. It would then write into the
-production `run_dir` (`phipseq_lib2/`). The scripts directory must
-therefore be `cp`'d into the task directory. Data files can stay
-symlinked. Every Python process will start with a guard that fails the
-task unless `PROJECT_DIR` resolves inside `$PWD`.
-
-The sample sheets are always passed explicitly as `argv[1]` and `argv[2]`,
-which `sample_groups.py` already supports.
-
-Why this approach:
-
-- The code that produces every number and figure is exactly the code on
-  `nemo`, so equivalence is guaranteed by construction rather than by
-  testing alone.
-- No edits to existing files.
-- `paths.json`'s `run_dir` is never used by Nextflow. Output goes to
-  `--outdir`, so a Nextflow run can't overwrite an existing run directory
-  by accident.
-
-Cost: about 10 lines of boilerplate per Python process. This goes in one
-shared shell helper, `bin/make_shim.sh`, rather than being repeated in
-every process.
-
-### Later option (Phase 2, separate decision)
-
-Refactor the Python scripts into `bin/` with an `argparse` interface
-(explicit `--counts-dir`, `--metadata`, `--outdir`, `--config` flags). This
-is more idiomatic Nextflow, and the shim goes away. It touches the analysis
-code, so it should only happen after Phase 1 is validated. Phase 1 outputs
-then become the regression baseline for the refactor.
-
-### Shell steps: re-implemented natively, same command lines
-
-`run_sample.sh` is a thin wrapper around three tools. Wrapping it whole
-would hide its steps from Nextflow (no per-step resume or resources). It
-also writes to `$RUN_DIR/results/$TC_ID`, which is hard-coded. Instead, the
-exact commands are reproduced in two processes:
-
-- **`CUTADAPT`**:
-  `cat <lanes in run_params.json order> > R{1,2}_merged.fastq.gz`, then
-  `cutadapt -j <cutadapt_threads> -g <R1> -G <R2> --discard-untrimmed -o R1_trimmed.fastq.gz -p R2_trimmed.fastq.gz R1_merged.fastq.gz R2_merged.fastq.gz > cutadapt.log 2>&1`.
-  Adapters are chosen by the sample's `library` from `adapters.json`.
-- **`ALIGN_COUNT`**:
-  `bowtie2 -p <bowtie_threads> -x bowtie2_index/combined -1 … -2 … --no-unal 2> bowtie2.log | samtools view -F 4 -f 64 - | cut -f3 | sort | uniq -c | awk '{print $2"\t"$1}' > counts.tsv`.
-- Thread counts come from `run_params.json`, not `task.cpus`. That keeps
-  the command lines identical; resource requests are set separately.
-- Both processes run under `bash -euo pipefail`, as the current scripts do.
-- `scratch true` puts the merged and trimmed FASTQ on node-local `$TMPDIR`,
-  as today. Only the trimmed FASTQ pair passes between the two processes.
-
-**Alternative:** a single `RUN_SAMPLE` process that does all three steps,
-mirroring `run_sample.sh` exactly. This uses less work-dir disk, because
-trimmed FASTQ is never kept, but gives coarser resume. Recommendation: two
-processes, with the work dir cleaned after a successful run.
-
-## 4. Repository layout (all new files)
+## 4. Repository layout during development
 
 ```
 PhIPseq/
-├── main.nf                    # entry workflow
-├── nextflow.config            # params defaults, profiles, manifest
-├── nextflow_plan.md           # this document
+├── main.nf                        # entry workflow
+├── nextflow.config                # params defaults, profiles, manifest
+├── nextflow_schema.json           # param definitions + validation (nf-schema plugin)
+├── nextflow_plan.md               # this document
+├── assets/
+│   ├── schema_samples.json        # samples.tsv validation schema
+│   └── schema_samples_meta.json   # samples_meta.csv validation schema
 ├── conf/
-│   ├── base.config            # resource labels (from current #SBATCH lines)
-│   ├── crick.config           # SLURM executor + HPC modules + phipseq conda env
-│   ├── conda.config           # portable: pinned conda env incl. bioconda tools
-│   └── test.config            # small test dataset
-├── modules/local/
-│   ├── build_reference.nf
-│   ├── build_index.nf
-│   ├── cutadapt.nf
-│   ├── align_count.nf
-│   ├── summarize.nf
-│   └── qc_figures.nf          # COMPLETENESS / EVENNESS / OVERVIEW / TOP_PEPTIDES
+│   ├── base.config                # resource labels
+│   ├── crick.config               # SLURM ncpu + HPC modules + phipseq conda env
+│   ├── phipseq1.config            # this run's paths and sheets (replaces paths.json)
+│   └── test.config                # small test dataset
+├── modules/local/                 # one .nf per process (sections 2–3)
 ├── subworkflows/local/
-│   ├── prepare_reference.nf   # BUILD_REFERENCE + BUILD_INDEX (skippable)
-│   ├── count_peptides.nf      # sample sheet -> channel, CUTADAPT, ALIGN_COUNT
-│   └── library_qc.nf          # SUMMARIZE + four figure processes
-├── bin/make_shim.sh           # builds the shim layout (section 3)
-├── envs/phipseq.lock.yml      # exact export of the current phipseq env
+│   ├── prepare_reference.nf       # BUILD_REFERENCE + BUILD_INDEX (skippable)
+│   ├── count_peptides.nf          # MERGE_LANES → CUTADAPT → BOWTIE2_ALIGN → COUNT_PEPTIDES
+│   └── library_qc.nf              # matrix, qc_summary, per-group figures, tables
+├── bin/                           # rewritten Python tools + helper modules (section 2)
+├── envs/phipseq.lock.yml          # exact export of the current phipseq env
 ├── tests/
-│   ├── compare_outputs.py     # equivalence checker (section 8)
-│   └── README.md              # how to build test data + baseline
-├── docs/nextflow.md           # usage docs (README gets a short pointer only, later)
-├── scripts/, reference/       # UNCHANGED
+│   ├── compare_outputs.py         # equivalence checker (section 8)
+│   ├── nf-test/…                  # nf-test module/pipeline tests
+│   └── README.md                  # how the test data + baselines were made
+├── run_nextflow.sbatch            # submits the Nextflow head job to ncpu
+├── docs/usage.md                  # how to run
+├── scripts/, reference/, …        # OLD PIPELINE: untouched until M7
 ```
 
-## 5. Inputs, parameters and configuration
+## 5. Parameters and configuration
 
-Principle: **the existing `reference/*.json` files stay the single source
-of truth**. Nextflow reads them, so values aren't duplicated in
-`nextflow.config`.
+The `reference/*.json` files are replaced by **Nextflow params**. Their
+defaults equal today's JSON values, so the values move rather than change.
+Run-specific settings (paths, sample sheets) go in a per-run config,
+`conf/phipseq1.config`, used with `-profile crick,phipseq1`.
 
-| Param | Default | Replaces |
+| Param(s) | Default | Replaces |
 |---|---|---|
-| `--samples` | `${projectDir}/reference/samples.tsv` | `samples.tsv` / sbatch `--array` |
-| `--samples_meta` | `${projectDir}/reference/samples_meta.csv` | same |
-| `--config_dir` | `${projectDir}/reference` | location of `run_params`, `adapters`, `build_reference_params`, `filter_params`, `figure_params` JSON |
-| `--fastq_dir` | `paths.json` → `fastq_dir` | same |
-| `--cov_xlsx`, `--vir3_csv` | `paths.json` values | same |
-| `--outdir` | **required** | `paths.json` → `run_dir` (deliberately not defaulted) |
-| `--bowtie2_index`, `--reference_metadata` | unset | optional: reuse an existing reference/index and skip `PREPARE_REFERENCE` |
-| `--subsample_reads` | `0` | `run_sample.sh` 4th argument (test/dev only) |
+| `samples`, `samples_meta` | from run config | `reference/samples.tsv`, `samples_meta.csv` |
+| `fastq_dir`, `cov_xlsx`, `vir3_csv` | from run config | `paths.json` |
+| `outdir` | **required** | `paths.json` → `run_dir` |
+| `lanes` (`['L006']`), `cutadapt_threads` (2), `bowtie_threads` (4) | as now | `run_params.json` |
+| `adapters` (map: library → R1/R2) | as now | `adapters.json` |
+| `cov_anchor_5/3`, `vir3_anchor_5/3`, `min_vir3_insert_len` | as now | `build_reference_params.json` |
+| `coverage_min_count` (10), `matrix_filter_min_count` (10), `matrix_filter_min_samples` (2) | as now | `filter_params.json` |
+| `outlier_threshold`, `legend_bbox_anchor`, `xtick_rotation`, `heatmap_tick_fontsize`, `detection_histogram_ncols`, `pca_n_top_variable_peptides`, `heatmap_n_top_variable_peptides`, `top_abundant_n_peptides`, `treatment_colors` | as now | `figure_params.json` |
+| `bowtie2_index`, `reference_metadata` | unset | optional: reuse an existing reference and skip `PREPARE_REFERENCE` |
+| `save_bam` (false), `subsample_reads` (0) | – | new / `run_sample.sh` arg 4 |
 
-Sample channel: `samples.tsv` → `splitCsv(sep: '\t', header: true)` →
-`[meta(tc_id, library), [R1 lane files], [R2 lane files]]`. Paths follow
-`${fastq_dir}/${sample_prefix}_${lane}_R{1,2}_001.fastq.gz`, with lanes in
-`run_params.json` order. A missing FASTQ fails at start-up
-(`checkIfExists`), not hours into the run.
+Validation before any job is submitted (nf-schema plugin + checks in
+`main.nf`):
 
-Validation at start-up: every `samples.tsv` row has a `library` key in
-`adapters.json`. Every sample has `ip`/`treatment` in `samples_meta.csv`;
-the scripts check this too, but failing before any jobs are submitted is
-cheaper. `PhIP_Seq1_18` (metadata, no FASTQ) keeps working, because only
-`samples.tsv` drives the run.
+- both sample sheets match their schemas;
+- every `library` has adapters;
+- every sample has an `ip`/`treatment` and a non-blank treatment (the same
+  rules `sample_groups.py` enforces now);
+- every expected FASTQ exists (`checkIfExists`);
+- treatment names are unique and safe for the per-IP folder names.
 
-Note: `run_sample.sbatch` hard-codes `--array=1-29`, but `samples.tsv` has
-31 rows (the baseline has all 31 sample folders, so the last two were run
-via `--array`). The Nextflow pipeline always runs every row.
+Sample channel: `samples.tsv` → `[meta(tc_id, library), R1 lane files, R2
+lane files]`, with paths
+`${fastq_dir}/${sample_prefix}_${lane}_R{1,2}_001.fastq.gz`. `PhIP_Seq1_18`
+(metadata, no FASTQ) works as now, because only `samples.tsv` drives the
+run. All 31 rows run; the old `--array=1-29` default goes away.
 
 ## 6. Software environments
 
-Phase 1 aims for bit-identical results, so it uses **the exact same
-software as the baseline run**:
-
-- **Command-line tools via the `module` directive** (the `crick` profile):
-  `cutadapt/4.2-GCCcore-11.3.0`, `Bowtie2/2.5.4-GCC-14.2.0`,
-  `SAMtools/1.22.1-GCC-14.2.0`. Module names are read from
-  `reference/hpc_modules.json`, so that file becomes live config instead of
-  documentation.
-- **Python via the `conda` directive, pointing at the existing env**
-  `/nemo/stp/babs/working/bootj/.conda/envs/phipseq`. Currently: Python
-  3.14.6, pandas 3.0.5, numpy 2.5.2, matplotlib 3.11.1, scipy 1.18.0,
-  openpyxl, pydeseq2 0.5.4.
-- **Pinning:** `environment.yml` is unpinned (`python` and `>=` bounds), so
-  a rebuild may resolve different versions and change floats and PNG
-  rendering. Add `envs/phipseq.lock.yml` (`conda env export` / `--explicit`
-  of the current env) for the portable `conda` profile. That profile also
-  pins `bioconda::cutadapt=4.2`, `bowtie2=2.5.4` and `samtools=1.22.1`.
-  Note that bioconda builds may not be bit-identical to the EasyBuild
-  modules; validation (section 8) will show this.
-- **Later:** an Apptainer image (`Apptainer/1.4.2` is available) built from
-  the lock file, for full portability.
-- **Nextflow itself:** `Nextflow/25.10.2` module (or `26.04.6`; to
-  confirm). Pinned via `manifest.nextflowVersion`.
+- **CLI tools via the `module` directive** in `conf/crick.config`:
+  `cutadapt/4.2-GCCcore-11.3.0`, `Bowtie2/2.5.4-GCC-14.2.0` (also for
+  `bowtie2-build`) and `SAMtools/1.22.1-GCC-14.2.0`. These are the exact
+  builds that produced the baseline.
+- **Python via the `conda` directive, pointing at the existing env**:
+  `/nemo/stp/babs/working/bootj/.conda/envs/phipseq`. It currently has
+  Python 3.14.6, pandas 3.0.5, numpy 2.5.2, matplotlib 3.11.1, scipy
+  1.18.0 and openpyxl. Using it unchanged keeps floats and PNG rendering
+  identical to the baseline.
+- **Pinning:** export the env to `envs/phipseq.lock.yml` now, because
+  `environment.yml` is unpinned and a rebuild could drift. It becomes the
+  basis for the future container.
+- **Nextflow:** `Nextflow/25.10.2` module (latest 25.x on the cluster),
+  pinned with `manifest.nextflowVersion = '>=25.10'`.
+- **Future work (not in this plan):** Apptainer image (`Apptainer/1.4.2`
+  is available) built from the lock file + bioconda tool versions.
 
 ## 7. Execution on the cluster
 
-Resource labels come straight from the current `#SBATCH` headers:
+`conf/crick.config`: `executor = 'slurm'`, `queue = 'ncpu'`, no account,
+`queueSize` cap, `process.shell = ['/bin/bash', '-euo', 'pipefail']`.
+Resource labels start from the current `#SBATCH` requests and are
+tightened later from the trace report:
 
-| Process | CPUs | Memory | Time | From |
-|---|---|---|---|---|
-| `BUILD_REFERENCE` | 1 | 8G | 1h | (was run interactively) |
-| `BUILD_INDEX` | 4 | 8G | 1h | `build_index.sbatch` |
-| `CUTADAPT` | 2 | 16G | 2d | `run_sample.sbatch` (split) |
-| `ALIGN_COUNT` | 4 | 32G | 5d | `run_sample.sbatch` (split) |
-| `SUMMARIZE` + 4 figure processes | 1 | 8G | 2h | `summarize.sbatch` |
+| Process | CPUs | Memory | Time |
+|---|---|---|---|
+| `BUILD_REFERENCE` | 1 | 8G | 1h |
+| `BUILD_INDEX` | 4 | 8G | 1h |
+| `MERGE_LANES` | 1 | 4G | 4h |
+| `CUTADAPT` | 2 | 8G | 2d |
+| `BOWTIE2_ALIGN` | 4 | 32G | 5d |
+| `COUNT_PEPTIDES` | 1 | 8G | 1d |
+| matrix, QC summary, figure and table processes | 1 | 8G | 2h |
 
-Times are deliberately generous, to match the current flat 7-day request.
-They can be tightened from the Nextflow trace report after the first full
-run.
+- The head job runs via `run_nextflow.sbatch` on `ncpu` (1 CPU, long
+  wall-time), not on a login node.
+- `errorStrategy 'retry'`, `maxRetries 1`. Retrying doesn't change
+  results.
+- `-resume` replaces the manual `sbatch --array=<id>` re-runs.
+- `workDir` goes on scratch, and `nextflow clean` runs after a validated
+  run.
+- Execution report, timeline, trace and DAG go to
+  `<outdir>/pipeline_info/`.
 
-- `executor = 'slurm'`, partition left at the cluster default (as today)
-  unless told otherwise. Optional reuse of the nf-core `crick`
-  institutional config.
-- The Nextflow head job is submitted with a small `run_nextflow.sbatch`
-  (1 CPU, long wall-time), not run on a login node.
-- `errorStrategy 'retry', maxRetries 1` for transient node failures.
-  Retrying doesn't change results.
-- `-resume` replaces the current manual `sbatch --array=<id>` re-runs.
-- `pipeline_info/` gets the execution report, timeline, trace and DAG.
+Several README known issues go away without changing any output:
 
-Two README known issues are resolved as a side effect, without changing
-any output:
+- **Partial `counts.tsv`:** only successful tasks are published.
+- **Late config errors:** params are validated before any task is
+  submitted.
+- **Subsample SIGPIPE:** handled as described in section 3.
+- **Stale outputs:** each run writes fresh task outputs.
 
-- *Partial `counts.tsv` after a failed run*: Nextflow only publishes the
-  outputs of successful tasks.
-- *Late config errors in `run_sample.sh`*: config is parsed and validated
-  before any task is submitted.
+## 8. Testing and equivalence
 
-The *subsample-mode SIGPIPE* bug is avoided for the dev-only
-`--subsample_reads` by writing the `zcat | head` step so that `head`
-closing early is not treated as failure. Full-data runs never use this
-path.
-
-## 8. Output layout and equivalence testing
-
-### Published outputs (mirror the current `run_dir` exactly)
+### Published layout (mirrors `phipseq_lib2/`)
 
 ```
 <outdir>/
@@ -300,93 +274,133 @@ path.
 │   ├── count_matrix.csv, count_matrix_filtered.csv, filter_report.csv, qc_summary.csv
 │   ├── top_abundant_peptides.csv, top_abundant_peptides_wide.csv
 │   └── figures/{*.png, pca_scores.csv, IP4/…, IP5/…}
-├── logs/<process>/<tc_id or step>.log   # script stderr (QC tables, filter report, warnings)
+├── logs/…            # per-task stderr
 └── pipeline_info/
 ```
 
-`publishDir mode: 'copy'`, so the outputs don't depend on the work dir
-surviving.
+### `tests/compare_outputs.py <baseline_dir> <nf_outdir>`
 
-### Equivalence checks (`tests/compare_outputs.py <baseline_dir> <nf_outdir>`)
+Checks every file in scope (the baseline's `differential*/` folders are
+ignored):
 
-| Output | Expected | Check |
+| Output | Requirement | Method |
 |---|---|---|
-| `combined_peptides.fasta`, `combined_metadata.csv` | identical | md5 |
-| `bowtie2_index/*.bt2` | identical | md5 (if not, fall back to counts equality) |
-| `counts.tsv` | identical content | compare after sorting (line order depends on `sort`'s locale) |
-| `cutadapt.log`, `bowtie2.log` | identical statistics | compare the parsed numbers `summarize.py` uses; headers contain paths and timings |
-| all result CSVs, `pca_scores.csv` | identical | md5, then a cell-by-cell pandas diff on mismatch |
-| all PNGs | identical | md5, then pixel diff (`matplotlib.testing.compare.compare_images`, tol 0) on mismatch |
+| FASTA, `combined_metadata.csv` | identical | md5 |
+| `bowtie2_index/*.bt2` | identical | md5 |
+| `counts.tsv` | identical content | compare sorted (line order depends on `sort` locale) |
+| `cutadapt.log`, `bowtie2.log` | identical statistics | parsed numbers (headers contain paths and timings) |
+| all CSVs (incl. `pca_scores.csv`) | identical | md5; on mismatch, cell-by-cell pandas diff to show where |
+| all PNGs | identical | md5; on mismatch, pixel diff (`matplotlib.testing.compare`, tol 0) |
 
-The checker exits non-zero and lists every file that differs, plus files
-missing or extra on either side.
+It reports every difference plus missing and extra files, and exits
+non-zero if anything differs. **Pass criterion: zero differences.** A PNG
+that differs only in embedded metadata but is pixel-identical gets reported
+and reviewed with you rather than silently accepted.
 
-### Datasets
+### Test levels
 
-1. **Small test set** (`-profile test`): 6 samples (3 per IP, so per-IP PCA
-   isn't skipped), each subsampled to ~200k read pairs, plus the real
-   reference sources. Its baseline comes from running the **current**
-   scripts on the same subset. That is done in a scratch copy of the repo
-   with its own `paths.json` and `samples.tsv`, so the real repo and
-   `phipseq_lib2/` are untouched. The test data lives on nemo, not in git.
-2. **Full PhIP_Seq1 run** (31 samples) compared against `phipseq_lib2/`.
-   Before using it as the baseline, confirm that `phipseq_lib2/results` was
-   produced by the code at `ad95395`, by comparing file timestamps with
-   commit dates. If not, regenerate the QC outputs from its existing
-   `counts.tsv` with the current scripts (cheap; no realignment needed),
-   again from a scratch copy of the repo.
+1. **Unit-level, during the port** (`tests/` pytest, run in the `phipseq`
+   env): for each ported function, call the old function (imported from
+   `scripts/`) and the new one on the same input and assert identical
+   output. This catches porting slips before any Nextflow run. These tests
+   are removed with `scripts/` in M7, because by then the end-to-end
+   baselines cover the same ground.
+2. **nf-test module tests:** each process on a tiny fixture (a few
+   thousand read pairs; a small reference slice) with snapshot outputs.
+3. **Small end-to-end test** (`-profile crick,test`): 6 samples, 3 per IP
+   (so per-IP PCA isn't skipped), subsampled to ~200k read pairs. Its
+   baseline is made by running the **old** pipeline on the same subset
+   from a scratch copy of the repo with its own `paths.json`/`samples.tsv`.
+   The real repo and `phipseq_lib2/` are never written to. Test data lives
+   on nemo, not in git; `tests/README.md` records how it was made.
+4. **Full PhIP_Seq1 run** (31 samples) compared against `phipseq_lib2/`.
+   This is the final gate for the clean-up.
 
 ## 9. Milestones
 
 | # | Milestone | Done when |
 |---|---|---|
-| M0 | Branch + this plan | ✅ plan reviewed and agreed |
-| M1 | Skeleton: `main.nf`, `nextflow.config`, profiles, param validation, sample channel | `nextflow run . -profile crick,test -preview` resolves all FASTQ |
-| M2 | `PREPARE_REFERENCE` (shim + `BUILD_REFERENCE`, `BUILD_INDEX`) | FASTA/metadata/index match baseline |
-| M3 | `COUNT_PEPTIDES` (`CUTADAPT`, `ALIGN_COUNT`) | test-set `counts.tsv` + log stats match |
-| M4 | `LIBRARY_QC` (`SUMMARIZE` + four figure processes) | all test-set CSV/PNG match |
-| M5 | Full PhIP_Seq1 run on SLURM | `compare_outputs.py` reports zero differences vs `phipseq_lib2/` |
-| M6 | Docs + reproducibility: `docs/nextflow.md`, `envs/phipseq.lock.yml`, `conda` profile, README pointer | someone else can run it from the docs alone |
-| M7 | (optional, later) Apptainer image; Phase 2 argparse refactor; add DE step | separate decisions |
+| M0 | Branch + plan | ✅ plan agreed |
+| M1 | Skeleton: `main.nf`, configs (`crick`, `phipseq1`, `test`), schema validation, sample channel, `run_nextflow.sbatch`, env lock file | `-preview` resolves every FASTQ for the PhIP_Seq1 run |
+| M2 | `PREPARE_REFERENCE`: port `build_reference.py`; `BUILD_INDEX` | unit tests pass; FASTA/metadata/index identical to `phipseq_lib2/reference/` |
+| M3 | `COUNT_PEPTIDES` subworkflow (4 processes) | test-set `counts.tsv` + log stats identical to the old pipeline's |
+| M4 | Port helper modules + `build_count_matrix.py`, `qc_summary.py` | unit tests pass; test-set matrix/filter/QC CSVs identical |
+| M5 | Port figure + table tools; per-group fan-out | unit tests pass; full test set identical (zero differences) |
+| M6 | Full PhIP_Seq1 run on `ncpu` | `compare_outputs.py` reports zero differences vs `phipseq_lib2/`; resources tuned from trace |
+| M7 | Repo clean-up (section 10) | old pipeline removed; Nextflow pipeline re-run after clean-up still passes M6's comparison |
+| M8 | Docs: README rewritten for the Nextflow pipeline, `docs/usage.md` | someone else can run it from the docs alone |
 
-Each milestone is one or more commits on `nextflow`. Merging into `nemo`
-or `main` only happens after M5 and your sign-off.
+Each milestone is one or more local commits on `nextflow`. You push and
+merge when ready.
 
-## 10. Risks
+## 10. Repo clean-up (M7)
 
-- **Symlink resolution writing into a real `run_dir`** (section 3).
-  Mitigated by copying scripts, the start-of-task guard, and making
-  `--outdir` required. Section 8's baseline is only ever read, never
-  written.
-- **Byte-level PNG differences** from different matplotlib, freetype or
-  font builds. Mitigated by using the same conda env in Phase 1, with a
-  pixel-level fallback comparison.
-- **Work-dir disk use**: trimmed FASTQ for 31 samples is many GB. Point
-  `workDir` at a scratch area and run `nextflow clean` after a validated
-  run.
-- **Environment drift**: the unpinned `environment.yml` is a risk for the
-  *current* pipeline too. The lock file covers both.
+**Gate:** only after M6 passes with zero differences. Before deleting
+anything, create a local annotated tag on the last commit that still has
+the old pipeline, e.g. `scripts-pipeline-final` (not pushed; you can push
+it with the branch). The old pipeline stays recoverable from git history
+regardless.
 
-## 11. Open questions
+Done as separate, reviewable commits:
 
-1. **Shim vs refactor.** Is Phase 1's approach acceptable (run the
-   existing Python unmodified via a shim layout), with any argparse
-   refactor treated as a later, separate piece of work? Or do you want the
-   scripts refactored into a proper `bin/` interface from the start
-   (cleaner, but changes copies of the analysis code)?
-2. **Per-sample granularity.** Two processes (`CUTADAPT`, `ALIGN_COUNT`;
-   recommended) or one `RUN_SAMPLE` process mirroring `run_sample.sh`?
-3. **Software provisioning.** Is HPC modules + the existing `phipseq` env
-   OK for Phase 1? Should a container be part of this work, or later?
-4. **SLURM partition / account.** The current sbatch scripts set none. Is
-   the default partition right, or should the pipeline use a specific
-   queue (e.g. `ncpu`) or the nf-core `crick` config?
-5. **Baseline.** Is `phipseq_lib2/` the right reference, and was it
-   produced by the code at `ad95395`? Is there a different run you'd rather
-   validate against (e.g. the older `TC_*` CoV batches, to exercise the
-   multi-library path)?
-6. **Location.** Pipeline at the repo root (`main.nf`; can be run as
-   `nextflow run dbauerlab/PhIPseq -r nextflow`), or in a `nextflow/`
-   subfolder?
-7. **Push.** The branch exists locally only. Should it be pushed to
-   `origin` (GitHub) now?
+| Remove | Why | Replaced by |
+|---|---|---|
+| `scripts/run_sample.sh`, `run_sample.sbatch`, `build_index.sbatch`, `summarize.sbatch` | old driver/SLURM layer | Nextflow processes + `crick.config` |
+| `scripts/build_reference.py`, `summarize.py`, `completeness_figures.py`, `evenness_summary_figure.py`, `overview_figure.py`, `top_peptides.py`, `sample_groups.py`, `count_filters.py` | ported | `bin/` tools + helper modules |
+| `scripts/setup_env.sh` | env setup | documented in `docs/usage.md` (+ lock file) |
+| `scripts/__pycache__/` (untracked) | build artefacts | – |
+| `reference/paths.json`, `run_params.json`, `adapters.json`, `build_reference_params.json`, `filter_params.json`, `figure_params.json`, `hpc_modules.json` | config | Nextflow params, `conf/phipseq1.config`, `conf/crick.config` |
+| `reference/combined_metadata.csv` | legacy copy, unused | generated by `BUILD_REFERENCE` |
+| `slurm_plan.md` | design notes for the retired SLURM layout | git history |
+| `results/` (legacy TC_1–TC_4 output, ~12 MB tracked) | unused by any script | git history (plus, if wanted, an archive copy outside the repo first) |
+| ported-function unit tests that import `scripts/` | depend on removed code | end-to-end baselines |
+
+Also part of the clean-up:
+
+- `reference/samples.tsv` and `samples_meta.csv` move to
+  `assets/phipseq1/` (via `git mv`, keeping history); `conf/phipseq1.config`
+  points there.
+- `.gitignore` is updated: drop the old `reference/*.fasta` / `results/*`
+  patterns; add `work/`, `.nextflow*`, `results/`.
+- `environment.yml`: either replaced by `envs/phipseq.lock.yml` or kept
+  for the env build and documented.
+- The README's known-issues list is pruned to whatever still applies.
+
+**Differential enrichment conflicts with this list** (see open question 1).
+`differential_enrichment.py` imports `sample_groups.py`, `count_filters.py`
+and `top_peptides.py`, and reads `paths.json`, `filter_params.json`,
+`figure_params.json` and `de_params.json`. A full clean-up would therefore
+leave the repo with no way to run DE.
+
+## 11. Risks
+
+- **Porting slips** (a missed constant, a changed default, a different
+  sort). Mitigated by the function-level old-vs-new tests and the
+  zero-difference gate at test-set and full-run level.
+- **Figure fan-out changing figures**, e.g. a group-level PNG depending on
+  state left over from an earlier group in the old loop. Caught by the PNG
+  comparison. If found, the port reproduces the old behaviour rather than
+  "fixing" it.
+- **Accidental writes to `phipseq_lib2/`**: the baseline is only ever
+  read. `outdir` is required and the pipeline refuses an `outdir` equal to
+  the baseline path.
+- **Work-dir disk use** (trimmed FASTQ + BAM for 31 samples): scratch
+  `workDir`, plus `nextflow clean` after validation.
+- **Env drift** before the full comparison runs: the env lock export is
+  the first M1 task.
+
+## 12. Remaining open questions
+
+1. **Differential enrichment and the clean-up.** DE isn't being ported, but
+   it depends on scripts and config the clean-up removes. Options:
+   - **(a)** keep the DE script and exactly its dependencies in place,
+     labelled "legacy, pending port", and remove everything else;
+   - **(b)** add porting DE as a milestone before the clean-up;
+   - **(c)** remove DE entirely (recoverable from the tag/history).
+
+   Recommendation: (a) now, with (b) as the next piece of work.
+2. **Legacy `results/` (TC_1–TC_4).** Is deleting it from the repo fine
+   (it stays in git history), or should it be archived somewhere on nemo
+   first?
+3. **Sample sheet location after clean-up:** is `assets/phipseq1/` plus
+   `conf/phipseq1.config` OK as the pattern for per-run inputs?
