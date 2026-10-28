@@ -1,9 +1,9 @@
 # Plan: converting the PhIP-seq pipeline to Nextflow
 
-Status: **revision 2, after review**. Branch: `nextflow` (from `nemo` @
+Status: **revision 3, agreed**. Branch: `nextflow` (from `nemo` @
 `ad95395`), local only; not to be pushed until you're ready.
 
-Decisions from the review of revision 1:
+Decisions from the reviews:
 
 | Topic | Decision |
 |---|---|
@@ -13,6 +13,9 @@ Decisions from the review of revision 1:
 | SLURM | `ncpu` partition, no account. |
 | Baseline | `phipseq_lib2/` is the reference result set. |
 | Location | Pipeline at the repo root. Old pipeline and deprecated files removed in a final clean-up phase, once all tests pass. |
+| Differential enrichment | Not ported. Its script and exactly the files it depends on are kept through the clean-up, as "legacy, pending port". |
+| Legacy `results/` (TC_1–TC_4) | Deleted in the clean-up (stays in git history). |
+| Sample sheets | Moved to `assets/phipseq1/`, referenced by `conf/phipseq1.config`. |
 | Git | Commit locally on `nextflow`; you push. |
 
 ## 1. Goal and scope
@@ -32,8 +35,8 @@ count, count matrix + filtering, `qc_summary.csv`, all QC figures (all
 samples and per IP), top-variable heatmaps and top-abundant tables.
 
 **Out of scope (for now):** differential enrichment
-(`differential_enrichment.py`). It is not ported in this work. Section 10
-covers what that means for the clean-up.
+(`differential_enrichment.py`). It is not ported in this work and stays
+runnable as a legacy step on the Nextflow outputs (section 10).
 
 **Constraint while building:** no existing file is modified until the
 clean-up phase (M7). The old SLURM pipeline must keep working on the branch
@@ -169,7 +172,7 @@ PhIPseq/
 │   └── README.md                  # how the test data + baselines were made
 ├── run_nextflow.sbatch            # submits the Nextflow head job to ncpu
 ├── docs/usage.md                  # how to run
-├── scripts/, reference/, …        # OLD PIPELINE: untouched until M7
+├── scripts/, reference/, results/   # OLD PIPELINE: untouched until M7 (then mostly removed, section 10)
 ```
 
 ## 5. Parameters and configuration
@@ -327,8 +330,8 @@ and reviewed with you rather than silently accepted.
 | M4 | Port helper modules + `build_count_matrix.py`, `qc_summary.py` | unit tests pass; test-set matrix/filter/QC CSVs identical |
 | M5 | Port figure + table tools; per-group fan-out | unit tests pass; full test set identical (zero differences) |
 | M6 | Full PhIP_Seq1 run on `ncpu` | `compare_outputs.py` reports zero differences vs `phipseq_lib2/`; resources tuned from trace |
-| M7 | Repo clean-up (section 10) | old pipeline removed; Nextflow pipeline re-run after clean-up still passes M6's comparison |
-| M8 | Docs: README rewritten for the Nextflow pipeline, `docs/usage.md` | someone else can run it from the docs alone |
+| M7 | Repo clean-up (section 10) | old pipeline + legacy `results/` removed, sheets moved to `assets/phipseq1/`; Nextflow re-run still passes M6; legacy DE still reproduces `phipseq_lib2` |
+| M8 | Docs: README rewritten for the Nextflow pipeline (+ legacy DE section), `docs/usage.md` | someone else can run it from the docs alone |
 
 Each milestone is one or more local commits on `nextflow`. You push and
 merge when ready.
@@ -341,36 +344,86 @@ the old pipeline, e.g. `scripts-pipeline-final` (not pushed; you can push
 it with the branch). The old pipeline stays recoverable from git history
 regardless.
 
-Done as separate, reviewable commits:
+The clean-up is done as separate, reviewable commits: removals, the
+sample-sheet move, the legacy-DE adjustments, then `.gitignore`/docs.
 
-| Remove | Why | Replaced by |
+### Remove
+
+| File(s) | Why | Replaced by |
 |---|---|---|
-| `scripts/run_sample.sh`, `run_sample.sbatch`, `build_index.sbatch`, `summarize.sbatch` | old driver/SLURM layer | Nextflow processes + `crick.config` |
-| `scripts/build_reference.py`, `summarize.py`, `completeness_figures.py`, `evenness_summary_figure.py`, `overview_figure.py`, `top_peptides.py`, `sample_groups.py`, `count_filters.py` | ported | `bin/` tools + helper modules |
-| `scripts/setup_env.sh` | env setup | documented in `docs/usage.md` (+ lock file) |
+| `scripts/run_sample.sh`, `run_sample.sbatch`, `build_index.sbatch`, `summarize.sbatch` | old driver/SLURM layer | Nextflow processes + `conf/crick.config` |
+| `scripts/build_reference.py`, `summarize.py`, `completeness_figures.py`, `evenness_summary_figure.py`, `overview_figure.py` | ported, not used by DE | `bin/` tools |
 | `scripts/__pycache__/` (untracked) | build artefacts | – |
-| `reference/paths.json`, `run_params.json`, `adapters.json`, `build_reference_params.json`, `filter_params.json`, `figure_params.json`, `hpc_modules.json` | config | Nextflow params, `conf/phipseq1.config`, `conf/crick.config` |
+| `reference/run_params.json`, `adapters.json`, `build_reference_params.json`, `hpc_modules.json` | config not used by DE | Nextflow params, `conf/phipseq1.config`, `conf/crick.config` |
 | `reference/combined_metadata.csv` | legacy copy, unused | generated by `BUILD_REFERENCE` |
 | `slurm_plan.md` | design notes for the retired SLURM layout | git history |
-| `results/` (legacy TC_1–TC_4 output, ~12 MB tracked) | unused by any script | git history (plus, if wanted, an archive copy outside the repo first) |
-| ported-function unit tests that import `scripts/` | depend on removed code | end-to-end baselines |
+| `results/` (legacy TC_1–TC_4 output, 61 tracked files, 6.2 MB) | unused by any script | git history |
+| old-vs-new unit tests for the removed scripts | the code they compare against is gone | end-to-end baselines |
 
-Also part of the clean-up:
+### Keep: legacy differential enrichment, pending its port
 
-- `reference/samples.tsv` and `samples_meta.csv` move to
-  `assets/phipseq1/` (via `git mv`, keeping history); `conf/phipseq1.config`
-  points there.
-- `.gitignore` is updated: drop the old `reference/*.fasta` / `results/*`
-  patterns; add `work/`, `.nextflow*`, `results/`.
-- `environment.yml`: either replaced by `envs/phipseq.lock.yml` or kept
-  for the env build and documented.
-- The README's known-issues list is pruned to whatever still applies.
+`differential_enrichment.py` is not ported. It stays runnable, together
+with exactly what it depends on:
 
-**Differential enrichment conflicts with this list** (see open question 1).
-`differential_enrichment.py` imports `sample_groups.py`, `count_filters.py`
-and `top_peptides.py`, and reads `paths.json`, `filter_params.json`,
-`figure_params.json` and `de_params.json`. A full clean-up would therefore
-leave the repo with no way to run DE.
+| Kept | Needed because |
+|---|---|
+| `scripts/differential_enrichment.py`, `scripts/differential.sbatch` | the DE step itself |
+| `scripts/sample_groups.py`, `count_filters.py`, `top_peptides.py` | imported by `differential_enrichment.py` |
+| `reference/paths.json` | `run_dir` (where DE reads `count_matrix.csv` and `combined_metadata.csv`, and writes its results) |
+| `reference/filter_params.json`, `figure_params.json`, `de_params.json` | read by DE and its imported modules |
+| `scripts/setup_env.sh`, `environment.yml` | build the `phipseq` env, used by DE and by the Nextflow `conda` directive (alongside `envs/phipseq.lock.yml`) |
+| old-vs-new unit tests for `sample_groups`/`count_filters`/`top_peptides` | still valid while both copies exist |
+
+The three helper modules then exist twice: the original in `scripts/` for
+DE, and the port in `bin/` for Nextflow. The filter and figure thresholds
+also exist twice: in the kept JSON files and as Nextflow params. **The two
+must be kept in sync by hand until DE is ported.** The README says so
+next to the legacy-DE instructions. Porting
+DE (future work) removes all of this duplication, along with `scripts/`
+and `reference/` entirely.
+
+How the legacy DE fits with the Nextflow outputs: the Nextflow `outdir`
+mirrors the old `run_dir` layout (`reference/combined_metadata.csv`,
+`results/count_matrix.csv`). So pointing `paths.json` → `run_dir` at a
+Nextflow `outdir` is all DE needs to run on it, as a separate step after
+the pipeline, exactly as `differential.sbatch` runs after `summarize`
+today.
+
+### Move
+
+- `reference/samples.tsv` and `reference/samples_meta.csv` →
+  `assets/phipseq1/` (via `git mv`, keeping history).
+  `conf/phipseq1.config` points there. This is the pattern for future runs:
+  `assets/<run>/` sheets + `conf/<run>.config`.
+- Consequence for legacy DE: `sample_groups.load_samples()` defaults to
+  `reference/samples.tsv`. The sheets can be passed as arguments, which it
+  already supports, so the only change to a kept file is one line in
+  `differential.sbatch`. It will call
+  `differential_enrichment.py "$PROJECT_DIR/assets/phipseq1/samples.tsv" "$PROJECT_DIR/assets/phipseq1/samples_meta.csv"`.
+  No kept Python file is edited.
+
+### Other clean-up edits
+
+- `.gitignore`: drop the stale `reference/*.fasta`,
+  `reference/bowtie2_index/` and `results/*.{bam,sam,fastq.gz}` patterns;
+  add `work/`, `.nextflow/`, `.nextflow.log*`, `results/`.
+- `README.md` (with M8): rewritten around the Nextflow pipeline. A short
+  "Legacy: differential enrichment" section covers how to run it on a
+  Nextflow `outdir` and the keep-in-sync caveat. The known-issues list is
+  pruned to what still applies (the two DE issues remain).
+
+### Clean-up is done when
+
+1. The Nextflow pipeline, re-run from the cleaned branch (test profile +
+   full PhIP_Seq1), still gives zero differences against `phipseq_lib2/`.
+2. Legacy DE, run on the Nextflow full-run `outdir` (from a scratch copy of
+   `paths.json`, so the repo copy keeps pointing at `phipseq_lib2`),
+   reproduces `phipseq_lib2/results/differential_vs_beads/`. CSVs are
+   compared exactly, falling back to numeric tolerance only if PyDESeq2's
+   multi-threading proves non-deterministic, in which case this gets
+   reported to you. PNGs are compared as in section 8.
+3. `git grep` finds no references to removed files outside git history
+   (docs, configs, `.gitignore`).
 
 ## 11. Risks
 
@@ -388,19 +441,14 @@ leave the repo with no way to run DE.
   `workDir`, plus `nextflow clean` after validation.
 - **Env drift** before the full comparison runs: the env lock export is
   the first M1 task.
+- **Legacy DE and Nextflow params drifting apart** after the clean-up
+  (section 10). Documented; removed for good by porting DE.
 
-## 12. Remaining open questions
+## 12. Open questions
 
-1. **Differential enrichment and the clean-up.** DE isn't being ported, but
-   it depends on scripts and config the clean-up removes. Options:
-   - **(a)** keep the DE script and exactly its dependencies in place,
-     labelled "legacy, pending port", and remove everything else;
-   - **(b)** add porting DE as a milestone before the clean-up;
-   - **(c)** remove DE entirely (recoverable from the tag/history).
+None outstanding. Future work, outside this plan:
 
-   Recommendation: (a) now, with (b) as the next piece of work.
-2. **Legacy `results/` (TC_1–TC_4).** Is deleting it from the repo fine
-   (it stays in git history), or should it be archived somewhere on nemo
-   first?
-3. **Sample sheet location after clean-up:** is `assets/phipseq1/` plus
-   `conf/phipseq1.config` OK as the pattern for per-run inputs?
+- port differential enrichment into the pipeline (removes `scripts/` and
+  `reference/`);
+- containerise (Apptainer image from `envs/phipseq.lock.yml` + bioconda
+  tool versions).
