@@ -3,11 +3,11 @@ __pycache__/
 *.pyc
 .DS_Store
 
-# generated reference + index (rebuildable from source refs, large)
-reference/*.fasta
-reference/bowtie2_index/
+# Nextflow run files (when a run is launched from the repo checkout)
+work/
+.nextflow/
+.nextflow.log*
+null/
 
-# large intermediates
-results/*.bam
-results/*.sam
-results/*.fastq.gz
+# Pipeline output, if --outdir points inside the checkout
+results/
