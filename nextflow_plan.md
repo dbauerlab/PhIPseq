@@ -498,3 +498,11 @@ Recorded as the work goes; the sections above remain the agreed plan.
    the 2 h limit (SLURM exit 140). The small test was too small to notice.
    Modules are now selected by label. `nextflow config -profile crick,phipseq1`
    shows the resources and modules for every process.
+8. **M6 passed (2026-10-29).** The full PhIP_Seq1 run (31 samples,
+   resumed after the fix in item 7) matched `phipseq_lib2`: 146 of 146
+   files identical, with zero differences and nothing missing on either
+   side. This covers the reference, the bowtie2 index, every sample's
+   counts and trim/alignment statistics, all CSVs and all figures for
+   all/IP4/IP5. Resource requests were then cut to the trace's peak use
+   plus headroom (`conf/base.config`). Alignment, the largest step, took
+   ≤ 59 min and ≤ 231 MB per sample.
