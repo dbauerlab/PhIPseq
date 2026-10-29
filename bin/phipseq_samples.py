@@ -6,7 +6,7 @@ groups each script draws (all samples together, then one group per IP
 condition, written to results/figures/<ip>/).
 
 Imported by the bin/ tools summarize.py, completeness_figures.py,
-evenness_summary_figure.py, overview_figure.py and top_peptides.py (Python
+evenness_figure.py, overview_figure.py and top_peptides.py (Python
 puts the running script's folder, bin/, on sys.path, so this sibling module
 is importable).
 
@@ -87,7 +87,7 @@ MARKER_CYCLE = ["o", "s", "^", "D", "v", "P", "X", "*", "h", "<", ">"]
 #   In:  sample sheet path (TSV) and per-sample metadata path (CSV).
 #   Out: (samples DataFrame: tc_id, library, sample_prefix, ip, treatment,
 #         replicate - sorted in plotting order; dict treatment -> colour).
-#   Called by: summarize.py, completeness_figures.py, evenness_summary_figure.py,
+#   Called by: summarize.py, completeness_figures.py, evenness_figure.py,
 #              overview_figure.py, top_peptides.py.
 def load_samples(samples_path, meta_path):
     """samples.tsv merged with samples_meta.csv, in plotting order: by ip, then treatment
@@ -159,7 +159,7 @@ def treatment_colors(treatment_order):
 #   In:  samples DataFrame from load_samples(); fig_dir = base figures Path.
 #   Out: list of group dicts: first "all", then one per ip (alphabetical).
 #        Creates each group's output directory as a side effect.
-#   Called by: summarize.py, completeness_figures.py, evenness_summary_figure.py,
+#   Called by: summarize.py, completeness_figures.py, evenness_figure.py,
 #              overview_figure.py, top_peptides.py.
 def figure_groups(samples, fig_dir):
     """The sample subsets each figure is drawn for: all samples (written to
@@ -209,7 +209,7 @@ def style_map(group, cycle):
 # sample_label(srow, group)
 #   In:  srow = one row (Series) of the samples DataFrame; group = group dict.
 #   Out: label string, e.g. "IP4 PhIP_Seq1_5" (all-samples) or "PhIP_Seq1_5".
-#   Called by: summarize.py, completeness_figures.py, evenness_summary_figure.py,
+#   Called by: summarize.py, completeness_figures.py, evenness_figure.py,
 #              overview_figure.py, top_peptides.py.
 def sample_label(srow, group):
     """Tick/title label for one sample: ip-prefixed in the all-samples
@@ -223,7 +223,7 @@ def sample_label(srow, group):
 #        and kind: "patch" (squares), "line" (coloured lines) or anything
 #        else (circles; callers pass "marker").
 #   Out: list of Line2D legend handles, starting with a text-only header.
-#   Called by: summarize.py, completeness_figures.py, evenness_summary_figure.py,
+#   Called by: summarize.py, completeness_figures.py, evenness_figure.py,
 #              overview_figure.py, top_peptides.py.
 def treatment_legend_handles(samples, colors, kind="patch"):
     """Legend handles (a header plus one entry per treatment present in
@@ -269,7 +269,7 @@ def style_legend_handles(group, styles, kind="line"):
 #   In:  target = a matplotlib Axes or Figure; handles = legend handles;
 #        **kwargs = any extra legend() options (e.g. fontsize=8), passed through.
 #   Out: the created Legend object.
-#   Called by: summarize.py, completeness_figures.py, evenness_summary_figure.py,
+#   Called by: summarize.py, completeness_figures.py, evenness_figure.py,
 #              overview_figure.py, differential_enrichment.py.
 def legend_outside(target, handles, **kwargs):
     """Legend to the right of an axes (or figure) rather than over the data."""

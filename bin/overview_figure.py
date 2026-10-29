@@ -95,7 +95,7 @@ TICK_LABEL_HEIGHT_IN = 3.2
 #   Out: nothing returned; writes <group fig_dir>/overview_all_samples.png.
 #   Top panel: coverage bars (% of own-library peptides with >=1 read, light, and with
 #   >= COVERAGE_MIN_COUNT reads, solid). Bottom panel: the same evenness plot as
-#   evenness_summary_figure.py (P10-P90 bar, median dot, near-dropout markers).
+#   evenness_figure.py (P10-P90 bar, median dot, near-dropout markers).
 def plot_overview(mat, lib_of_ref, group, colors):
     samples = group["samples"]  # the sample-sheet rows in this group, already in plotting order
     # Two axes stacked vertically (2 rows, 1 column): unpacked into ax_cov (top) and ax_even
@@ -161,7 +161,7 @@ def plot_overview(mat, lib_of_ref, group, colors):
         label = sample_label(srow, group)  # "<ip> <tc_id>" in the all-samples figure, else tc_id
         cov_labels.append(label)  # coverage panel: plain label
         # Evenness panel: label plus " (N ND, N miss)" when there is anything to report
-        # (unlike evenness_summary_figure.py, no " (clean)" suffix otherwise).
+        # (unlike evenness_figure.py, no " (clean)" suffix otherwise).
         even_labels.append(label + (" (" + ", ".join(extra_bits) + ")" if extra_bits else ""))
 
     # --- coverage panel axes ---
