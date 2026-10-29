@@ -1,261 +1,152 @@
-# PhIP-seq Phage Library QC and Enrichment Pipeline
+# PhIP-seq Phage Library QC Pipeline
 
 ## Overview
 
 This repository processes T7 phage-display (PhIP-seq) sequencing data on a
-SLURM-scheduled HPC cluster. Starting from raw paired-end FASTQ, it:
+SLURM-scheduled HPC cluster with a Nextflow pipeline. Starting from raw
+paired-end FASTQ, it:
 
 1. builds a combined peptide reference from two in-house phage libraries
-   ("T7CoV" and "T7 Vir3.2/VirScan3");
-2. trims, aligns and counts reads per designed peptide, one SLURM array
-   task per sample;
+   ("T7CoV" and "T7 Vir3.2/VirScan3") and a bowtie2 index;
+2. per sample, merges lanes, trims, aligns and counts reads per designed
+   peptide;
 3. aggregates counts into a peptide × sample matrix and produces **library
-   QC** (coverage, dropouts, evenness, cross-library mapping, replicate
-   correlation, PCA, top peptides);
-4. runs **differential enrichment** (DESeq2-style, via PyDESeq2) of each
-   immunoprecipitation (IP) treatment against the input/background library.
+   QC**: coverage, dropouts, evenness, cross-library mapping, replicate
+   correlation, PCA and top peptides.
 
-The pipeline began as a QC tool for naive (pre-selection) library batches
-(`TC_1`–`TC_6`). It is now configured for the **PhIP_Seq1 run**:
+**Differential enrichment** (DESeq2-style, via PyDESeq2) of each
+immunoprecipitation (IP) treatment against the mock IP is not yet part of
+the Nextflow pipeline. It runs as a separate legacy step on the
+pipeline's output; see
+[Legacy: differential enrichment](#legacy-differential-enrichment).
+
+The pipeline replaces an earlier set of SLURM scripts. On the PhIP_Seq1
+run, its output is byte-identical to that pipeline's output: all 146
+files match. The old scripts are kept in git under the tag
+`scripts-pipeline-final`. [nextflow_plan.md](nextflow_plan.md) records
+the conversion and its validation.
+
+It is configured for the **PhIP_Seq1 run**:
 
 - **31 samples** (`PhIP_Seq1_5` … `PhIP_Seq1_36`), all on the **Vir3**
-  library, from one sequencing lane (`L006`).
-- Two IP experiments: **IP4** (13 samples, 7 treatments) and **IP5**
+  library.
+- **Lanes differ between samples.** 29 samples were sequenced on lanes
+  L001–L003. `PhIP_Seq1_35`/`_36` are on L006 only. The pipeline finds and
+  merges each sample's lanes itself.
+- **Two IP experiments:** **IP4** (13 samples, 7 treatments) and **IP5**
   (18 samples, 9 treatments), each with 2 replicates per treatment.
-- Each IP includes a `Vir3 only` input-library sample and a
+- **Controls:** each IP includes a `Vir3 only` input-library sample and a
   `Phage & beads` mock IP. The mock IP is the reference for differential
   enrichment.
-- `PhIP_Seq1_18` (IP4, `Serum 2%`) has a row in `samples_meta.csv` but no
-  FASTQ, so it is left out of `samples.tsv`. IP4 `Serum 2%` therefore has
-  only one replicate.
-
-**The repo checkout and the run output are separate directories.** All
-generated reference data (`combined_peptides.fasta`, `combined_metadata.csv`,
-the bowtie2 index) and all `results/` output are written to a `run_dir` set
-in `reference/paths.json`. Only hand-maintained config, scripts and sample
-sheets live in the repo. For this run, `run_dir` is
-`/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_lib2`.
-
-**`results/` inside the repo is legacy.** It holds output from the old
-pre-SLURM, single-end, per-lane pipeline for `TC_1`–`TC_4`. Examples are
-`R1_counts.tsv`/`R2_counts.tsv` and `count_matrix_R1.csv`/`_R2.csv`.
-No current script reads or writes it. [slurm_plan.md](slurm_plan.md)
-records the design rationale for the migration: lane merging, paired-end
-alignment, JSON config, retired scripts and resource requests.
+- **One missing sample:** `PhIP_Seq1_18` (IP4, `Serum 2%`) has a row in
+  `samples_meta.csv` but no FASTQ, so it is left out of `samples.tsv`.
+  IP4 `Serum 2%` therefore has only one replicate.
 
 ### Reading the code
 
-Every script is commented line by line for an intermediate Python
-programmer. Each function opens with a short block saying what goes in,
-what comes out and who calls it. Comments next to the code cover the
-pandas/numpy/matplotlib idioms and the statistics: CPM, Gini, Lorenz,
-Shannon entropy, Hurlbert rarefaction, PCA, DESeq2. The shell scripts
-explain each bash idiom and each `cutadapt`/`bowtie2`/`samtools` flag.
+The Python tools in `bin/` are commented line by line for an intermediate
+Python programmer. Each function opens with a short block saying what
+goes in, what comes out and who calls it. Comments next to the code cover
+the pandas/numpy/matplotlib idioms and the statistics: CPM, Gini, Lorenz,
+Shannon entropy, Hurlbert rarefaction and PCA. Each Nextflow module has a
+header saying what the step does.
 
 ## Quick start
 
-Run from the repo root. **Before submitting any `.sbatch` script**, export
-the repo path once per shell session:
-
 ```bash
 export PHIPSEQ_REPO_DIR=/path/to/PhIPseq
+mkdir -p /path/to/run && cd /path/to/run       # holds .nextflow.log and the head job's log
+sbatch $PHIPSEQ_REPO_DIR/run_nextflow.sbatch -profile crick,phipseq1 --outdir /path/to/outdir
 ```
 
-SLURM copies a submitted script to a spool directory on the compute node
-and runs that copy, so the script cannot locate the repo from its own path
-(`${BASH_SOURCE[0]}`). All four `.sbatch` scripts fail immediately with a
-clear message if `PHIPSEQ_REPO_DIR` is unset.
-
-1. **Build the conda env** (once, and again whenever `environment.yml`
-   changes):
-   ```bash
-   bash scripts/setup_env.sh
-   ```
-2. **Check `reference/paths.json`**: FASTQ directory, CoV `.xlsx` and Vir3
-   `.csv` source files, and `run_dir`. It currently points at the
-   PhIP_Seq1 run.
-3. **Check the sample sheets**: `reference/samples.tsv` (which samples to
-   run) and `reference/samples_meta.csv` (`ip`/`treatment` for each sample).
-4. **Build the combined reference**:
-   ```bash
-   conda activate phipseq
-   python scripts/build_reference.py
-   ```
-   → `<run_dir>/reference/combined_peptides.fasta`, `combined_metadata.csv`
-5. **Build the bowtie2 index**:
-   ```bash
-   sbatch scripts/build_index.sbatch
-   ```
-   → `<run_dir>/reference/bowtie2_index/combined.*`
-6. **Check `reference/adapters.json`**. It is hand-maintained; no script
-   generates it.
-7. **Trim, align and count all samples**: an array job with one task per
-   data row of `samples.tsv`.
-   ```bash
-   sbatch scripts/run_sample.sbatch
-   ```
-   The script requests `--array=1-29`. Pass `--array=<first>-<last>` to run
-   a different set of rows, e.g. to re-run individual samples.
-8. **Aggregate, QC figures and top-peptide tables**, after all array tasks
-   succeed:
-   ```bash
-   sbatch --dependency=afterok:<run_sample_job_id> scripts/summarize.sbatch
-   ```
-   This runs `summarize.py`, `completeness_figures.py`,
-   `evenness_summary_figure.py`, `overview_figure.py` and
-   `top_peptides.py`, in that order. `summarize.py` stops with an error
-   listing every sample whose `counts.tsv` is missing or empty.
-9. **Differential enrichment**, after summarize:
-   ```bash
-   sbatch --dependency=afterok:<summarize_job_id> scripts/differential.sbatch
-   ```
-
-For a single sample without SLURM, run `run_sample.sh` directly. This needs
-`cutadapt`, `bowtie2` and `samtools` on `PATH` and a `python3`. It does not
-need `PHIPSEQ_REPO_DIR`, because plain bash can resolve the script's own
-path.
-
-```bash
-bash scripts/run_sample.sh PhIP_Seq1_5 Vir3 CAY9116A13_S4 [subsample_reads]
-```
-
-None of the `.sbatch` scripts set `--output`, so SLURM writes
-`slurm-<jobid>.out` to whatever directory you submit from. Pass
-`--output=<run_dir>/logs/%x-%j.out` to keep these logs out of the repo
-checkout. Create `logs/` first, because SLURM will not.
+- **Resume.** Add `-resume` to re-run after a failure or a change.
+  Finished steps are reused.
+- **Test.** `-profile crick,test` runs a 7-sample subsampled test, which
+  takes a few minutes plus queue time. `tests/README.md` describes it.
+- **Head job.** `run_nextflow.sbatch` runs the Nextflow head job on
+  `ncpu` (1 CPU, up to 7 days). Every step is submitted as its own SLURM
+  job.
+- **Full guide.** [docs/usage.md](docs/usage.md) covers parameters,
+  outputs and adding a new run.
 
 ## Repository structure
 
 ```
 PhIPseq/
-├── environment.yml                 # conda env spec (Python packages only)
-├── slurm_plan.md                   # SLURM/HPC migration design notes
-├── scripts/
-│   ├── setup_env.sh                # build/update the "phipseq" conda env
-│   ├── build_reference.py          # source library files -> combined FASTA + metadata (in run_dir)
-│   ├── build_index.sbatch          # SLURM: bowtie2-build the combined index (in run_dir)
-│   ├── run_sample.sh               # one sample: merge lanes -> cutadapt -> bowtie2 -> counts.tsv
-│   ├── run_sample.sbatch           # SLURM array wrapper around run_sample.sh
-│   ├── summarize.sbatch            # SLURM: summarize.py + the four figure/table scripts
-│   ├── summarize.py                # count matrix, filtered matrix, qc_summary.csv, core figures
-│   ├── completeness_figures.py     # coverage bars, rarefaction curves, detection histograms
-│   ├── evenness_summary_figure.py  # per-sample evenness (P10-P90 range, near-dropouts)
-│   ├── overview_figure.py          # coverage + evenness stacked overview
-│   ├── top_peptides.py             # top-variable heatmap, top-abundant tables (+ helpers reused by DE)
-│   ├── differential.sbatch         # SLURM: differential_enrichment.py
-│   ├── differential_enrichment.py  # PyDESeq2 enrichment vs background, per IP x treatment
-│   ├── sample_groups.py            # shared: sample sheet + metadata, colours, figure groups
-│   └── count_filters.py            # shared: coverage threshold + count-matrix row filter
-├── reference/                      # hand-maintained config, tracked in git
-│   ├── paths.json                  # FASTQ dir, source library files, run_dir
-│   ├── run_params.json             # lanes, bowtie2/cutadapt thread counts
-│   ├── adapters.json               # per-library R1/R2 constant adapter sequences
-│   ├── build_reference_params.json # vector anchor sequences, min Vir3 insert length
-│   ├── filter_params.json          # low-count filtering thresholds
-│   ├── figure_params.json          # figure tunables (+ optional treatment_colors)
-│   ├── de_params.json              # differential enrichment settings
-│   ├── hpc_modules.json            # pinned HPC module versions (documentation; not read by scripts)
-│   ├── samples.tsv                 # sample sheet: tc_id, library, sample_prefix
-│   ├── samples_meta.csv            # sample metadata: sample, ip, treatment
-│   └── combined_metadata.csv       # legacy copy from the pre-migration pipeline (scripts use run_dir's)
-├── results/                        # LEGACY pre-migration output (TC_1-TC_4); not used
-└── .gitignore
-```
-
-And in `run_dir` (not part of the repo):
-
-```
-<run_dir>/
-├── reference/
-│   ├── combined_peptides.fasta       # build_reference.py
-│   ├── combined_metadata.csv         # build_reference.py
-│   └── bowtie2_index/combined.*      # build_index.sbatch
-└── results/
-    ├── <tc_id>/                      # counts.tsv, cutadapt.log, bowtie2.log  (run_sample.sh)
-    ├── count_matrix.csv              # summarize.py
-    ├── count_matrix_filtered.csv     # summarize.py
-    ├── filter_report.csv             # summarize.py
-    ├── qc_summary.csv                # summarize.py
-    ├── top_abundant_peptides.csv     # top_peptides.py
-    ├── top_abundant_peptides_wide.csv
-    ├── figures/                      # all-sample figures + pca_scores.csv
-    │   └── <ip>/                     # same file names, one folder per IP (IP4/, IP5/)
-    ├── differential/                 # earlier run vs "Vir3 only" (kept for comparison)
-    └── differential_vs_beads/        # differential_enrichment.py (current: vs "Phage & beads")
-        ├── differential_results.csv, enrichment_summary.csv, organism_summary.csv
-        └── <ip>/                     # per-contrast CSVs, size_factors.csv, figures
-            └── top_hits/             # normalised counts of each contrast's top 10 hits
+├── main.nf                       # entry workflow: input checks, sample/lane discovery
+├── nextflow.config               # params (all analysis settings), profiles, reports
+├── conf/
+│   ├── base.config               # CPU/memory/time per process
+│   ├── crick.config              # SLURM ncpu, HPC modules, phipseq conda env
+│   ├── phipseq1.config           # PhIP_Seq1 inputs
+│   └── test.config               # small test dataset
+├── modules/local/                # one process per step (see "Pipeline steps")
+├── subworkflows/local/           # PREPARE_REFERENCE, PROCESS_SAMPLES, LIBRARY_QC
+├── bin/                          # Python tools run by the processes
+│   ├── build_reference.py        # library design files -> combined FASTA + metadata
+│   ├── summarize.py              # count-matrix / qc-summary / core-figures
+│   ├── completeness_figures.py   # coverage bars, rarefaction curves, detection histograms
+│   ├── evenness_figure.py        # per-sample evenness (P10-P90 range, near-dropouts)
+│   ├── overview_figure.py        # coverage + evenness stacked overview
+│   ├── top_peptides.py           # heatmap / tables
+│   ├── phipseq_samples.py        # shared: sample sheets, colours, figure groups
+│   └── phipseq_filters.py        # shared: coverage threshold + count-matrix row filter
+├── assets/phipseq1/              # PhIP_Seq1 sample sheets
+│   ├── samples.tsv               # tc_id, library, sample_prefix
+│   └── samples_meta.csv          # sample, ip, treatment
+├── envs/                         # exact export of the phipseq conda env
+├── tests/                        # compare_outputs.py + test dataset notes
+├── docs/usage.md                 # how to run
+├── run_nextflow.sbatch           # SLURM head job
+├── environment.yml               # conda env spec (used to build the phipseq env)
+├── nextflow_plan.md              # conversion plan + implementation log
+├── scripts/                      # LEGACY differential enrichment only (see below)
+└── reference/                    # LEGACY config for differential enrichment only
 ```
 
 ## Environment & dependencies
 
-**Python**: `environment.yml` defines the conda env `phipseq` (built with
-`scripts/setup_env.sh`; conda-forge):
+- **Nextflow:** module `Nextflow/25.10.2` (loaded by `run_nextflow.sbatch`).
+- **Command-line tools:** HPC modules, set in `conf/crick.config`:
 
-| Package | Used for |
-|---|---|
-| `python` (unpinned) | everything |
-| `pandas>=2.2`, `numpy>=2.1` | all Python scripts |
-| `matplotlib>=3.9` | all figures (`Agg` backend, no display needed) |
-| `scipy>=1.14` | `gammaln`/`binom` (rarefaction), hierarchical clustering (heatmaps) |
-| `openpyxl>=3.1` | `pandas.read_excel` engine for the CoV `.xlsx` (`build_reference.py`) |
-| `pydeseq2>=0.5` | differential enrichment (`differential_enrichment.py`) |
+  | Tool | Module | Used by |
+  |---|---|---|
+  | `cutadapt` | `cutadapt/4.2-GCCcore-11.3.0` | `CUTADAPT` |
+  | `bowtie2`, `bowtie2-build` | `Bowtie2/2.5.4-GCC-14.2.0` | `BUILD_INDEX`, `BOWTIE2_ALIGN` |
+  | `samtools` | `SAMtools/1.22.1-GCC-14.2.0` | `BOWTIE2_ALIGN`, `COUNT_PEPTIDES` |
 
-The env currently resolves Python 3.14 and pandas 3.x.
-
-**Command-line tools** come from the HPC module system, not conda. Only
-`run_sample.sbatch` and `build_index.sbatch` load modules;
-`summarize.sbatch` and `differential.sbatch` only activate the conda env.
-
-| Tool | Module | Used in |
-|---|---|---|
-| `cutadapt` | `cutadapt/4.2-GCCcore-11.3.0` | `run_sample.sh` (paired trimming) |
-| `bowtie2`, `bowtie2-build` | `Bowtie2/2.5.4-GCC-14.2.0` | `run_sample.sh`, `build_index.sbatch` |
-| `samtools` | `SAMtools/1.22.1-GCC-14.2.0` | `run_sample.sh` (read filtering) |
-
-`reference/hpc_modules.json` records these versions, but no script reads
-it. Keep it in sync with the `module load` lines by hand. `zcat`, `gzip`,
-`sort`, `uniq` and `awk` are standard system tools.
+- **Python:** the `phipseq` conda env (path in `params.phipseq_conda_env`),
+  built from `environment.yml` with `bash scripts/setup_env.sh`.
+  - **Versions:** `environment.yml` is unpinned, so a rebuild may resolve
+    newer packages and change floats or figure rendering.
+    `envs/phipseq.lock.yml` (versions) and `envs/phipseq.explicit.txt`
+    (exact builds) record the env that produced the validated results:
+    Python 3.14.6, pandas 3.0.5, numpy 2.5.2, matplotlib 3.11.1, scipy
+    1.18.0, pydeseq2 0.5.4.
+  - **Rebuilding exactly:** use
+    `conda create -p <path> --file envs/phipseq.explicit.txt`.
 
 ## Configuration
 
-All paths, tunables and library-design constants live in JSON or sheets
-under `reference/` in the repo checkout. Every Python script finds them via
-`Path(__file__).resolve().parent.parent`, then resolves `run_dir` from
-`paths.json`. The repo and `run_dir` can therefore be unrelated
-directories.
+Every analysis setting is a Nextflow param with its default in
+`nextflow.config`: adapters, reference anchors, filter thresholds, figure
+settings and thread counts. Run-specific inputs go in a per-run config
+(`conf/phipseq1.config`). [docs/usage.md](docs/usage.md) lists them
+all. The param names match the keys of the old `reference/*.json` files.
 
-| File | Keys | Read by |
-|---|---|---|
-| `paths.json` | `fastq_dir`, `cov_xlsx`, `vir3_csv`, `run_dir` | every script |
-| `run_params.json` | `lanes` (currently `["L006"]`), `bowtie_threads`, `cutadapt_threads` | `run_sample.sh` |
-| `adapters.json` | `CoV`/`Vir3` → `R1`/`R2` adapter (cutadapt `-g`/`-G`) | `run_sample.sh` |
-| `build_reference_params.json` | `cov_anchor_5/3`, `vir3_anchor_5/3`, `min_vir3_insert_len` | `build_reference.py` |
-| `filter_params.json` | `coverage_min_count`, `matrix_filter_min_count`, `matrix_filter_min_samples` (all via `count_filters.py`) | summarize, completeness, overview, top_peptides, differential |
-| `figure_params.json` | `outlier_threshold`, `legend_bbox_anchor`, `xtick_rotation`, `heatmap_tick_fontsize`, `detection_histogram_ncols`, `pca_n_top_variable_peptides`, `heatmap_n_top_variable_peptides`, `top_abundant_n_peptides`, optional `treatment_colors` | summarize, completeness, evenness, overview, top_peptides, `sample_groups.py` |
-| `de_params.json` | `reference_treatment`, `mock_treatment` (null = off), `output_dir`, `alpha`, `lfc_threshold`, `size_factors_fit_type`, `shrink_lfc`, `low_count_max`, `n_label_top`, `heatmap_max_peptides`, `organism_plot_max_organisms` | `differential_enrichment.py` |
-| `hpc_modules.json` | module names | nobody (documentation) |
-| `samples.tsv` | `tc_id`, `library` (`CoV`/`Vir3`), `sample_prefix` (FASTQ name stem) | `run_sample.sbatch`; all Python aggregation scripts |
-| `samples_meta.csv` | `sample` (= `tc_id`), `ip`, `treatment` | all Python aggregation scripts (via `sample_groups.py`) |
-
-**Sample sheets.** All six aggregation scripts (`summarize`,
-`completeness_figures`, `evenness_summary_figure`, `overview_figure`,
-`top_peptides`, `differential_enrichment`) load them through
-`sample_groups.load_samples()`.
-
-- Two optional positional CLI arguments override the defaults: the first
-  is the sample sheet, the second the metadata. This is handy for running
-  on a subset of samples. `run_sample.sbatch` always uses
-  `reference/samples.tsv`.
-- Every `samples.tsv` sample must have an `ip` and a `treatment`, or the
-  script exits naming the missing ones.
-- Metadata rows for samples not in `samples.tsv` are ignored for plotting.
-  Their treatments still take a colour, and a blank `treatment` in any row
-  is an error.
+**Sample sheets.**
+- `samples.tsv` lists the samples to run: `tc_id`, `library` (`CoV`/`Vir3`)
+  and `sample_prefix` (the FASTQ name stem).
+- `samples_meta.csv` gives each sample's `ip` and `treatment`.
+- Every sample needs an `ip` and a `treatment`. Metadata rows for samples
+  not in `samples.tsv` are ignored for plotting, but their treatments
+  still take a colour. A blank `treatment` in any row is an error.
+- `main.nf` checks all of this, and that every sample's FASTQ exists for
+  both mates on the same lanes, before any job is submitted.
 
 ### Low-count filtering
 
-`scripts/count_filters.py` applies two deliberately separate filters:
+`bin/phipseq_filters.py` applies two deliberately separate filters:
 
 - **Coverage threshold (`coverage_min_count`, 10).** For completeness
   metrics, a peptide counts as detected only with ≥ 10 reads.
@@ -276,17 +167,17 @@ directories.
   `min_samples = 2` matches the replicate count, so a peptide seen
   consistently in one treatment's replicates is kept without needing group
   labels.
-  - **Across all samples**, `summarize.py` writes the result as
+  - **Across all samples**, `COUNT_MATRIX` writes the result as
     `count_matrix_filtered.csv`, with per-sample reads removed in
-    `filter_report.csv`. `top_peptides.py` uses it for the top-abundant
+    `filter_report.csv`. `TOP_ABUNDANT_TABLES` uses it for the top-abundant
     tables; their CPM still divides by each sample's raw own-library total.
   - **Within each figure group**, the between-sample figures (PCA, batch
     correlation, top-variable heatmap) re-apply the same thresholds to only
     that group's samples (`passes_filter`). For example, the IP4 figures
     use only peptides with ≥ 10 reads in ≥ 2 IP4 samples (~74,900), not
     peptides kept because of IP5.
-  - **Within each contrast**, `differential_enrichment.py` applies the same
-    thresholds to only the treatment and reference samples.
+  - **Within each contrast**, the legacy `differential_enrichment.py`
+    applies the same thresholds to only the treatment and reference samples.
   - It is **never** used for coverage: the dropped rows are by definition
     the undetected ones, so coverage over the kept rows would be inflated.
 - Rank-abundance, Lorenz, Shannon entropy and evenness use the raw matrix.
@@ -298,18 +189,17 @@ directories.
 
 ### Figure groups and colouring
 
-`scripts/sample_groups.py` is imported by all six aggregation scripts. Its
-figure-group logic is used by the five QC scripts, since
-`differential_enrichment.py` does its own per-IP loop.
+`bin/phipseq_samples.py` holds the sample-sheet, colour and figure-group
+logic shared by every figure tool. Nextflow runs each figure tool once
+per group.
 
 - **Groups.** Each QC figure is drawn once for all samples
   (`results/figures/`) and once per IP (`results/figures/<ip>/`), with the
-  same file names and the group in the title. `figure_groups()` creates
-  the per-IP folders.
+  same file names and the group in the title.
 - **Colour = treatment**, fixed across every figure and group so IP4 and
   IP5 are directly comparable. Colours come from `tab20` in order of first
-  appearance in `samples_meta.csv`, with optional overrides from
-  `figure_params.json`'s `treatment_colors`. More than 20 treatments would
+  appearance in `samples_meta.csv`, with optional overrides from the
+  `treatment_colors` param. More than 20 treatments would
   wrap and reuse colours.
 - **Line style / marker** applies to the line and scatter figures
   (rank-abundance, Lorenz, rarefaction, PCA). It encodes **ip** in
@@ -334,9 +224,290 @@ figure-group logic is used by the five QC scripts, since
     libraries, or if a group has fewer than 3 samples or fewer than 2
     passing peptides.
 
-### Differential enrichment
+## Pipeline steps
 
-`scripts/differential_enrichment.py` (run by `differential.sbatch`) tests
+| Step | Process | Tool | Runs |
+|---|---|---|---|
+| 1 | `BUILD_REFERENCE` | `bin/build_reference.py` | once |
+| 2 | `BUILD_INDEX` | `bowtie2-build` | once |
+| 3 | `MERGE_LANES` | `cat` lane files per mate | per sample with >1 lane |
+| 4 | `CUTADAPT` | `cutadapt -g/-G --discard-untrimmed` | per sample |
+| 5 | `BOWTIE2_ALIGN` | `bowtie2 --no-unal` → BAM | per sample |
+| 6 | `COUNT_PEPTIDES` | `samtools view -F 4 -f 64 \| cut -f3 \| sort \| uniq -c` | per sample |
+| 7 | `COUNT_MATRIX` | `summarize.py count-matrix` | once |
+| 8 | `QC_SUMMARY` | `summarize.py qc-summary` | once |
+| 9 | `CORE_QC_FIGURES`, `COMPLETENESS_FIGURES`, `EVENNESS_FIGURE`, `OVERVIEW_FIGURE`, `TOP_VARIABLE_HEATMAP` | `bin/` figure tools | per figure group |
+| 10 | `TOP_ABUNDANT_TABLES` | `top_peptides.py tables` | once |
+
+```mermaid
+flowchart TD
+    XLSX[CoV .xlsx] --> BR[BUILD_REFERENCE]
+    CSV[Vir3 .csv] --> BR
+    BR -->|combined_peptides.fasta| BI[BUILD_INDEX]
+    SS[samples.tsv] --> CH[(samples + lane files)]
+    FQ[raw FASTQ] --> CH
+    CH --> ML[MERGE_LANES]
+    ML --> CA[CUTADAPT]
+    CH -->|single lane| CA
+    CA --> BA[BOWTIE2_ALIGN]
+    BI --> BA
+    BA --> CP[COUNT_PEPTIDES]
+    CP --> CM[COUNT_MATRIX]
+    BR -->|combined_metadata.csv| CM
+    CM --> QS[QC_SUMMARY]
+    CA -->|cutadapt.log| QS
+    BA -->|bowtie2.log| QS
+    CM --> FIG[figure processes, per group]
+    QS --> FIG
+    CM --> TAB[TOP_ABUNDANT_TABLES]
+```
+
+### Outputs
+
+```
+<outdir>/
+├── reference/{combined_peptides.fasta, combined_metadata.csv, bowtie2_index/combined.*}
+├── results/
+│   ├── <tc_id>/{counts.tsv, cutadapt.log, bowtie2.log}
+│   ├── count_matrix.csv, count_matrix_filtered.csv, filter_report.csv, qc_summary.csv
+│   ├── top_abundant_peptides.csv, top_abundant_peptides_wide.csv
+│   └── figures/{*.png, pca_scores.csv}, figures/<ip>/{same}
+├── logs/<step>/*.log       # messages from each Python step
+└── pipeline_info/          # Nextflow report, timeline, trace, DAG
+```
+
+## Reference data
+
+There is no public genome or annotation. The "reference" is the combined
+set of designed phage-display peptide inserts (nucleotide sequences) from
+two source libraries:
+
+- **T7CoV** (`library = CoV`, 6,932 peptides): SARS-CoV-2 and related
+  coronavirus 56-mer tiles, from `CoV_Library_Reference.xlsx`.
+  - `source_id` is the per-clone barcode ID.
+  - `parent_peptide_id` groups synonymous barcode replicates
+    (`BC1`/`BC2`/…).
+  - The insert is the sequence between fixed 5'/3' vector anchors.
+- **T7 Vir3.2 / VirScan3** (`library = Vir3`, 115,753 peptides): pan-viral
+  tiles, from `virscan3.peptide.metadata.csv`.
+  - This file combines three provenances sharing one oligo pool: `Vir2`,
+    `Vir3` and `IEDB`.
+  - `Vir2` oligos mark the insert in lowercase, so the insert is taken as
+    the longest lowercase `[acgt]` run.
+  - `Vir3`/`IEDB` oligos are uppercased, then the insert is taken between
+    the fixed anchors.
+  - Inserts shorter than `min_vir3_insert_len` (15 nt) are dropped. Exact
+    duplicate rows are collapsed; other `id` collisions get a `.dupN`
+    suffix.
+- IDs are namespaced as `CoV|<id>` / `Vir3|<id>`. The combined reference
+  has 122,685 peptides.
+- `combined_metadata.csv` columns: `ref_id`, `library`, `source_id`,
+  `parent_peptide_id`, `organism`, `protein_name`, `peptide_aa`, `start`,
+  `end`, `insert_len`. `organism` and `protein_name` are carried through
+  from the source files as-is.
+
+Both libraries are aligned against together. `pct_mapped_to_other_library`
+in `qc_summary.csv` is therefore a cross-library contamination or
+mislabelling check.
+
+## Compute requirements
+
+These are from the PhIP_Seq1 run (31 samples, 23–130 M read pairs each).
+Requests in `conf/base.config` include ample headroom.
+
+| Process | CPUs | Peak time | Peak memory |
+|---|---|---|---|
+| `BOWTIE2_ALIGN` | 4 | 59 min | 231 MB |
+| `CUTADAPT` | 2 | 10 min | 172 MB |
+| `COUNT_PEPTIDES` | 1 | 9 min | 55 MB |
+| `MERGE_LANES` | 1 | 45 s | 13 MB |
+| reference, matrix, QC and figure steps | 1–4 | < 30 s each | < 650 MB |
+
+A full run took about 2.5 hours of wall time when SLURM was not busy.
+Nextflow keeps intermediate files (merged/trimmed FASTQ, BAMs) in its work
+directory. Remove them with `nextflow clean` once a run's results have been
+checked.
+
+## Step details
+
+### build_reference.py (`BUILD_REFERENCE`)
+- **Purpose:** parse the two source library files into one FASTA and one
+  metadata CSV with namespaced IDs.
+- **Inputs:**
+  - `--cov_xlsx`, `--vir3_csv`, and the anchor/`min_vir3_insert_len`
+    params.
+  - CoV `.xlsx` columns `Nucleotide sequence`, `Barcode ID`, `Peptide ID`,
+    `Organsim` [sic], `Protein name`, `Peptide sequence`,
+    `Start position`, `End position`.
+  - Vir3 `.csv` columns `oligo`, `source`, `id`, `Organism`,
+    `Protein.names`, `peptide`, `start`, `end`. This file is read as UTF-8
+    with `errors="replace"`.
+- **Outputs:** `<outdir>/reference/combined_peptides.fasta` (nucleotide
+  inserts) and `combined_metadata.csv`.
+- **Steps:**
+  1. CoV inserts: the sequence between the 5' anchor and the *last*
+     occurrence of the 3' anchor (`rfind`), uppercased. Rows missing an
+     anchor or with an empty insert are skipped and counted. The anchor
+     search is case-sensitive.
+  2. Vir3 inserts: the lowercase-run rule for `Vir2`, the anchor rule for
+     `Vir3`/`IEDB`.
+  3. The minimum length applies to all Vir3-file rows.
+  4. Exact duplicates are collapsed. Other `id` collisions get `.dupN`,
+     where N is a file-wide counter.
+  5. CoV and Vir3 records are concatenated, and any `ref_id` duplicates are
+     de-duplicated, keeping the first with a warning.
+  6. Skip and duplicate counts are logged to stderr.
+- **CLI:** none.
+
+
+### summarize.py (`COUNT_MATRIX`, `QC_SUMMARY`, `CORE_QC_FIGURES`)
+- **Purpose:** build the count matrix and the core QC report. Steps 1–2
+  are the `count-matrix` subcommand, 3–4 `qc-summary`, and 5
+  `core-figures` (once per figure group).
+- **Inputs:** the two sample sheets, `combined_metadata.csv`, each
+  sample's `counts.tsv`/`cutadapt.log`/`bowtie2.log`, and the filter and
+  figure params.
+- **Steps:**
+  1. **Count matrix.** Rows are every designed `ref_id`, columns are
+     samples in figure order, and missing counts are 0. Write
+     `count_matrix.csv`.
+  2. **Matrix filter** across all samples. Write
+     `count_matrix_filtered.csv` and `filter_report.csv`, and print
+     per-library peptides kept/removed to stderr.
+  3. **Read statistics.** Parse the paired-mode cutadapt and bowtie2 logs:
+     `raw_read_pairs`, `trim_rate`, `concordant_map_rate`,
+     `concordant_multimap_rate`, `overall_map_rate`.
+  4. **Per-sample QC**, written to `qc_summary.csv`. Columns ending in
+     `_rate`, `pct_mapped_to_other_library` and `pct_library_covered*` are
+     fractions (0–1), not percentages.
+     - `pct_mapped_to_other_library`;
+     - `n_designed_peptides`;
+     - `n_peptides_detected`/`pct_library_covered` (≥ 1 read) and the
+       `_min10` versions;
+     - `n_dropouts`;
+     - `median_count_detected`;
+     - `gini_own_library`;
+     - `shannon_entropy` and `normalized_shannon_entropy` (H / log2 of the
+       designed library size).
+  5. **Figures per group** (all samples and each IP):
+     - `rank_abundance.png`;
+     - `lorenz_curves.png`;
+     - `batch_correlation_<library>.png`: Pearson r of log1p counts over
+       group-filtered peptides, with treatment colour strips. The colour
+       scale is clipped at 0, so negative r shows as 0;
+     - `shannon_entropy.png`;
+     - `pca_samples.png` and `pca_scores.csv` (see
+       [Figure groups](#figure-groups-and-colouring)).
+- **Failure modes:**
+  - **A missing or empty `counts.tsv` is an error.** Before building the
+    matrix, the script checks every sample and exits listing all missing
+    or empty files, and the run stops before the figure steps.
+  - A missing `cutadapt.log`/`bowtie2.log` prints a warning and leaves
+    that sample's read statistics blank.
+  - A truncated log raises `AttributeError`.
+
+### completeness_figures.py (`COMPLETENESS_FIGURES`)
+- **Inputs:** sample sheets, `combined_metadata.csv`, `count_matrix.csv`,
+  `coverage_min_count`, `xtick_rotation`, `detection_histogram_ncols`.
+- **Outputs (per group):**
+  - `coverage_bar.png`: % of own library detected, solid ≥ 10 reads over
+    pale ≥ 1 read.
+  - `rarefaction_curves.png`: expected peptides detected at subsampled
+    depths. This uses Hurlbert's (1971) exact formula, computed in log
+    space with `gammaln` to avoid overflow. A dashed line marks the full
+    library size.
+  - `rarefaction_curves_min10.png`: the same for ≥ 10 reads, using a
+    binomial-thinning approximation (`scipy.stats.binom`).
+  - `detection_histogram.png`: one panel per sample. A "never detected"
+    bar plus a symlog histogram of per-peptide counts, with the 1–9-read
+    band shaded. The panel title gives the missing/below-threshold counts.
+
+### evenness_figure.py (`EVENNESS_FIGURE`)
+- **Inputs:** sample sheets, `combined_metadata.csv`, `count_matrix.csv`,
+  `outlier_threshold`, `xtick_rotation`.
+- **Output:** `evenness_summary.png` per group.
+  - Each sample's detected own-library peptides are drawn as a P10–P90
+    bar plus a median marker, on a log y axis.
+  - Peptides with ≤ `outlier_threshold` reads are drawn individually as
+    black "near-dropout" markers.
+  - Tick labels carry near-dropout and missing (0-read) counts, or
+    "(clean)" when both are zero.
+
+### overview_figure.py (`OVERVIEW_FIGURE`)
+- **Inputs:** as for the evenness figure, plus `coverage_min_count`.
+- **Output:** `overview_all_samples.png` per group, with two stacked
+  panels.
+  - The top panel shows coverage as solid ≥ 10 over pale ≥ 1 bars,
+    labelled with the ≥ 10 count. Its title gives the designed library
+    size from the reference metadata (e.g. "115,753 designed (Vir3)"), one
+    entry per library in the group.
+  - The bottom panel is the evenness plot, with near-dropout and missing
+    counts on its tick labels.
+- The file name is the same in the per-IP folders, where it covers only
+  that IP's samples.
+
+### top_peptides.py (`TOP_VARIABLE_HEATMAP`, `TOP_ABUNDANT_TABLES`)
+- **Inputs:**
+  - sample sheets and `combined_metadata.csv`;
+  - `count_matrix.csv` for the heatmap and `count_matrix_filtered.csv`
+    for the tables;
+  - the filter params, `heatmap_n_top_variable_peptides`,
+    `top_abundant_n_peptides` and `heatmap_tick_fontsize`.
+- **Normalisation:** CPM per sample, over its own library's raw total,
+  because depth differs several-fold between samples. All samples must
+  share one library.
+- **Outputs:**
+  - `top_variable_heatmap.png` per group: the top N (100) peptides by
+    variance of log10(CPM + 1) within the group, among peptides passing
+    the group's filter.
+    - Rows are clustered (average linkage) and columns are in treatment
+      order under a colour strip.
+    - Rows are labelled `source_id | organism | protein start-end`, with
+      names shortened.
+  - `results/top_abundant_peptides.csv`: long format, one row per
+    sample × rank (top 20). Columns: `tc_id`, `ip`, `treatment`, `rank`,
+    `ref_id`, `peptide_label`, `read_pairs`, `cpm`,
+    `fraction_of_sample_reads`, `organism`, `protein_name`, `start`/`end`,
+    `peptide_aa`.
+  - `results/top_abundant_peptides_wide.csv`: a rank × sample grid of
+    labels, with column headers `<ip> <treatment> <tc_id>`.
+
+## Legacy: differential enrichment
+
+Differential enrichment has not been ported to Nextflow yet. It runs as a
+separate step, `scripts/differential_enrichment.py`, on a finished
+pipeline output. It uses the old layout, kept for this purpose only:
+
+- `scripts/differential_enrichment.py` and `scripts/differential.sbatch`;
+- the three modules it imports: `scripts/sample_groups.py`,
+  `count_filters.py` and `top_peptides.py`;
+- `scripts/setup_env.sh`;
+- `reference/paths.json`, `filter_params.json`, `figure_params.json` and
+  `de_params.json`.
+
+**To run it:**
+1. Set `run_dir` in `reference/paths.json` to the pipeline's `--outdir`.
+   The pipeline's output layout is the old `run_dir` layout.
+2. Run:
+   ```bash
+   export PHIPSEQ_REPO_DIR=/path/to/PhIPseq
+   sbatch --output=<run_dir>/logs/%x-%j.out scripts/differential.sbatch
+   ```
+3. Results go to `<run_dir>/results/differential_vs_beads/`.
+
+On the Nextflow PhIP_Seq1 output it reproduces the earlier results; see
+`nextflow_plan.md`.
+
+> **Keep settings in sync by hand.** The low-count filter thresholds and
+> figure settings used by the legacy step come from
+> `reference/filter_params.json` and `figure_params.json`. The Nextflow
+> pipeline's copies of the same settings are params in `nextflow.config`.
+> If you change one, change the other, until differential enrichment is
+> ported.
+
+### Method
+
+`scripts/differential_enrichment.py` (run by `scripts/differential.sbatch`) tests
 which peptides are enriched over the **`Phage & beads` mock IP**,
 **separately within each IP**. Settings live in `reference/de_params.json`.
 Results go to `results/differential_vs_beads/`.
@@ -449,374 +620,7 @@ Results go to `results/differential_vs_beads/`.
 - IPs with no reference-treatment samples are skipped. A run whose samples
   span more than one library exits with an error.
 
-## Script running order
-
-| Step | Script | Requires | Produces |
-|---|---|---|---|
-| 1 | `build_reference.py` | source `.xlsx`/`.csv` (`paths.json`) | `<run_dir>/reference/combined_peptides.fasta`, `combined_metadata.csv` |
-| 2 | `build_index.sbatch` | step 1 FASTA | `<run_dir>/reference/bowtie2_index/combined.*` |
-| 3 | `run_sample.sbatch` → `run_sample.sh` (array) | step 2 index, `adapters.json`, FASTQ | `<run_dir>/results/<tc_id>/{counts.tsv,cutadapt.log,bowtie2.log}` |
-| 4 | `summarize.py` | step 3 for every sample, step 1 metadata | `count_matrix.csv`, `count_matrix_filtered.csv`, `filter_report.csv`, `qc_summary.csv`, core figures |
-| 5 | `completeness_figures.py`, `evenness_summary_figure.py`, `overview_figure.py`, `top_peptides.py` | step 4 (`count_matrix.csv`; `top_peptides.py` also needs `count_matrix_filtered.csv`) | remaining figures and top-peptide tables |
-| 6 | `differential_enrichment.py` (`differential.sbatch`) | step 4 `count_matrix.csv` | `results/differential_vs_beads/` (`output_dir`) |
-
-Steps 4–5 run sequentially in `summarize.sbatch`; the four step-5 scripts
-do not depend on each other. Samples in step 3 are independent and run
-concurrently.
-
-## How it fits together / data flow
-
-```mermaid
-flowchart TD
-    subgraph external["External inputs (paths in reference/paths.json)"]
-        RAWFASTQ["Raw FASTQ\n<prefix>_<lane>_R1/R2_001.fastq.gz"]
-        COVXLSX["CoV_Library_Reference.xlsx"]
-        VIR3CSV["virscan3.peptide.metadata.csv"]
-    end
-
-    subgraph repo["Repo checkout: reference/"]
-        ADAPTERS["adapters.json"]
-        SAMPLES["samples.tsv"]
-        SMETA["samples_meta.csv"]
-        PARAMS["filter_params.json\nfigure_params.json\nde_params.json"]
-    end
-
-    COVXLSX --> BR["build_reference.py"]
-    VIR3CSV --> BR
-
-    subgraph rundir["run_dir"]
-        FASTA["reference/combined_peptides.fasta"]
-        META["reference/combined_metadata.csv"]
-        INDEX["reference/bowtie2_index/"]
-        COUNTS["results/<tc_id>/counts.tsv\n+ cutadapt.log, bowtie2.log"]
-        MATRIX["results/count_matrix.csv"]
-        FMATRIX["results/count_matrix_filtered.csv\n+ filter_report.csv"]
-        QC["results/qc_summary.csv"]
-        FIGS["results/figures/{,<ip>/}*.png"]
-        TOPTAB["results/top_abundant_peptides*.csv"]
-        DE["results/differential_vs_beads/"]
-    end
-
-    BR --> FASTA
-    BR --> META
-    FASTA --> BI["build_index.sbatch"] --> INDEX
-
-    SAMPLES --> RSB["run_sample.sbatch (array)"]
-    RSB --> RS["run_sample.sh:\nmerge lanes -> cutadapt -> bowtie2 -> count"]
-    ADAPTERS --> RS
-    INDEX --> RS
-    RAWFASTQ --> RS
-    RS --> COUNTS
-
-    COUNTS --> SUM["summarize.py"]
-    META --> SUM
-    SAMPLES --> SUM
-    SMETA --> SUM
-    PARAMS --> SUM
-    SUM --> MATRIX
-    SUM --> FMATRIX
-    SUM --> QC
-    SUM --> FIGS
-
-    MATRIX --> FIGSCRIPTS["completeness_figures.py\nevenness_summary_figure.py\noverview_figure.py"]
-    META --> FIGSCRIPTS
-    SMETA --> FIGSCRIPTS
-    FIGSCRIPTS --> FIGS
-
-    MATRIX --> TP["top_peptides.py"]
-    FMATRIX --> TP
-    META --> TP
-    TP --> FIGS
-    TP --> TOPTAB
-
-    MATRIX --> DEP["differential_enrichment.py"]
-    META --> DEP
-    SMETA --> DEP
-    PARAMS --> DEP
-    DEP --> DE
-```
-
-## Shared inputs/outputs
-
-- **`reference/paths.json`** is read by every script to resolve `run_dir`.
-  It is the one place where the repo/run_dir split is configured.
-- **`reference/samples.tsv`** is read by `run_sample.sbatch` (always this
-  file) and by all six Python aggregation scripts (overridable as CLI
-  argument 1).
-- **`reference/samples_meta.csv`** is read by all six Python aggregation
-  scripts via `sample_groups.py` (overridable as CLI argument 2).
-- **`reference/adapters.json`** is read only by `run_sample.sh`.
-- **`reference/filter_params.json`** is read via `count_filters.py` by
-  summarize, completeness, overview, top_peptides and differential.
-- **`reference/figure_params.json`** is read by the five QC scripts and by
-  `sample_groups.py`.
-- **`<run_dir>/reference/combined_metadata.csv`** is produced by
-  `build_reference.py`. All six aggregation scripts read it to map
-  `ref_id` → library/organism/protein.
-- **`<run_dir>/reference/combined_peptides.fasta`** is produced by
-  `build_reference.py` and read only by `build_index.sbatch`.
-- **`<run_dir>/reference/bowtie2_index/combined`** is produced by
-  `build_index.sbatch` and read only by `run_sample.sh`.
-- **`<run_dir>/results/<tc_id>/counts.tsv`, `cutadapt.log`,
-  `bowtie2.log`** are produced by `run_sample.sh` and read only by
-  `summarize.py`.
-- **`<run_dir>/results/count_matrix.csv`** is produced by `summarize.py`
-  and read by completeness, evenness, overview, top_peptides and
-  differential.
-- **`<run_dir>/results/count_matrix_filtered.csv`** is produced by
-  `summarize.py` and read by `top_peptides.py`.
-- **`top_peptides.py` functions** `draw_peptide_heatmap`, `peptide_label`
-  and `short_name` are imported by `differential_enrichment.py`. Changing
-  them also changes the DE heatmap and labels.
-
-## Reference data
-
-There is no public genome or annotation. The "reference" is the combined
-set of designed phage-display peptide inserts (nucleotide sequences) from
-two source libraries:
-
-- **T7CoV** (`library = CoV`, 6,932 peptides): SARS-CoV-2 and related
-  coronavirus 56-mer tiles, from `CoV_Library_Reference.xlsx`.
-  - `source_id` is the per-clone barcode ID.
-  - `parent_peptide_id` groups synonymous barcode replicates
-    (`BC1`/`BC2`/…).
-  - The insert is the sequence between fixed 5'/3' vector anchors.
-- **T7 Vir3.2 / VirScan3** (`library = Vir3`, 115,753 peptides): pan-viral
-  tiles, from `virscan3.peptide.metadata.csv`.
-  - This file combines three provenances sharing one oligo pool: `Vir2`,
-    `Vir3` and `IEDB`.
-  - `Vir2` oligos mark the insert in lowercase, so the insert is taken as
-    the longest lowercase `[acgt]` run.
-  - `Vir3`/`IEDB` oligos are uppercased, then the insert is taken between
-    the fixed anchors.
-  - Inserts shorter than `min_vir3_insert_len` (15 nt) are dropped. Exact
-    duplicate rows are collapsed; other `id` collisions get a `.dupN`
-    suffix.
-- IDs are namespaced as `CoV|<id>` / `Vir3|<id>`. The combined reference
-  has 122,685 peptides.
-- `combined_metadata.csv` columns: `ref_id`, `library`, `source_id`,
-  `parent_peptide_id`, `organism`, `protein_name`, `peptide_aa`, `start`,
-  `end`, `insert_len`. `organism` and `protein_name` are carried through
-  from the source files as-is.
-
-Both libraries are aligned against together. `pct_mapped_to_other_library`
-in `qc_summary.csv` is therefore a cross-library contamination or
-mislabelling check.
-
-## Compute requirements
-
-| Job | CPUs | Memory | Wall-clock | Notes |
-|---|---|---|---|---|
-| `build_index.sbatch` | 4 | 8G | 1 h | One-off `bowtie2-build`. |
-| `run_sample.sbatch` | 4 | 32G | 7 days | Array, one task per sample, unthrottled. `cutadapt -j2` then `bowtie2 -p4` run sequentially, so 4 CPUs covers the peak. The 7-day limit is requested flat (negligible queue cost on this cluster). The temp dir holds merged and trimmed FASTQ (several GB per sample) in `$TMPDIR`. |
-| `summarize.sbatch` | 1 | 8G | 2 h | Five Python scripts, sequentially. |
-| `differential.sbatch` | 8 | 32G | 4 h | PyDESeq2 fits ~10⁴–10⁵ peptide GLMs per contrast and parallelises over `SLURM_CPUS_PER_TASK`. |
-
-There is no retry loop. A failed array task shows as a non-zero exit in
-`sacct`/`seff`; resubmit it with `sbatch --array=<task_id> …`.
-
-## Individual script details
-
-### setup_env.sh
-- Runs `conda env create -f environment.yml -n phipseq`, and falls back to
-  `conda env update` if that fails.
-- The fallback also triggers on solver errors, so read the output if the
-  create step fails.
-
-### build_reference.py
-- **Purpose:** parse the two source library files into one FASTA and one
-  metadata CSV with namespaced IDs.
-- **Inputs:**
-  - `paths.json` (`cov_xlsx`, `vir3_csv`, `run_dir`) and
-    `build_reference_params.json`.
-  - CoV `.xlsx` columns `Nucleotide sequence`, `Barcode ID`, `Peptide ID`,
-    `Organsim` [sic], `Protein name`, `Peptide sequence`,
-    `Start position`, `End position`.
-  - Vir3 `.csv` columns `oligo`, `source`, `id`, `Organism`,
-    `Protein.names`, `peptide`, `start`, `end`. This file is read as UTF-8
-    with `errors="replace"`.
-- **Outputs:** `<run_dir>/reference/combined_peptides.fasta` (nucleotide
-  inserts) and `combined_metadata.csv`.
-- **Steps:**
-  1. CoV inserts: the sequence between the 5' anchor and the *last*
-     occurrence of the 3' anchor (`rfind`), uppercased. Rows missing an
-     anchor or with an empty insert are skipped and counted. The anchor
-     search is case-sensitive.
-  2. Vir3 inserts: the lowercase-run rule for `Vir2`, the anchor rule for
-     `Vir3`/`IEDB`.
-  3. The minimum length applies to all Vir3-file rows.
-  4. Exact duplicates are collapsed. Other `id` collisions get `.dupN`,
-     where N is a file-wide counter.
-  5. CoV and Vir3 records are concatenated, and any `ref_id` duplicates are
-     de-duplicated, keeping the first with a warning.
-  6. Skip and duplicate counts are logged to stderr.
-- **CLI:** none.
-
-### build_index.sbatch
-- Resolves `PROJECT_DIR` from `PHIPSEQ_REPO_DIR`, and `RUN_DIR` from
-  `paths.json` using a system `python3 -c` one-liner (no conda needed).
-- Loads the Bowtie2 module and runs
-  `bowtie2-build --threads $SLURM_CPUS_PER_TASK` on the combined FASTA.
-- Output: `<run_dir>/reference/bowtie2_index/combined.*`.
-
-### run_sample.sh
-- **Purpose:** trim, align and count one sample's paired-end reads.
-- **Arguments:** `tc_id`, `library` (`CoV`|`Vir3`), `sample_prefix`,
-  optional `subsample_reads` (default 0 = all reads).
-- **Config:** one inline `python3` heredoc reads `paths.json`,
-  `run_params.json` and `adapters.json`. It prints shell assignments
-  (`FASTQ_DIR`, `RUN_DIR`, thread counts, `LANES` array, `R1/R2_ADAPTER`)
-  that are `eval`'d.
-- **Steps:**
-  1. Create a fresh temp dir with `mktemp -d` (honours `$TMPDIR`). It is
-     removed on exit by `trap`.
-  2. **Merge lanes per mate.** `cat` the lane `.fastq.gz` files together;
-     concatenated gzip is still valid gzip. With subsampling it uses
-     `zcat | head -n 4N | gzip` instead. Only one lane (`L006`) is
-     currently configured, so the merge is a copy.
-  3. **Trim.** One paired `cutadapt` call: `-g` R1 adapter, `-G` R2
-     adapter, `--discard-untrimmed`. A pair is dropped if either mate lacks
-     its adapter (`--pair-filter=any`, the default). Output goes to temp
-     files because paired bowtie2 needs two inputs.
-  4. **Align and count.**
-     - `bowtie2 -1/-2 --no-unal` streams SAM to
-       `samtools view -F 4 -f 64`, which keeps mapped records that are
-       mate 1. This gives one record per fragment whose mate 1 aligned,
-       whether the pair was concordant, discordant or mate-1-only.
-     - Then `cut -f3 | sort | uniq -c | awk` gives
-       `ref_id<TAB>count`.
-- **Outputs:** `<run_dir>/results/<tc_id>/counts.tsv`, `cutadapt.log`,
-  `bowtie2.log`.
-
-### run_sample.sbatch
-- An array job: task *i* reads line *i + 1* of `samples.tsv` (skipping the
-  header) and calls `run_sample.sh <tc_id> <library> <sample_prefix>`.
-- Loads the Bowtie2, cutadapt and SAMtools modules, then activates
-  `phipseq`, which provides `python3` for the config step.
-- It requests `--array=1-29`. Pass `--array=...` at submission to run
-  other rows, e.g. to re-run individual samples.
-
-### summarize.sbatch
-- Activates `phipseq`, then runs `summarize.py`, `completeness_figures.py`,
-  `evenness_summary_figure.py`, `overview_figure.py` and `top_peptides.py`
-  in order.
-- With `set -e`, any failure stops the remaining scripts.
-
-### summarize.py
-- **Purpose:** build the count matrix and the core QC report.
-- **Inputs:** the sample sheet and metadata (CLI arguments 1 and 2),
-  `combined_metadata.csv`, each sample's `counts.tsv`/`cutadapt.log`/
-  `bowtie2.log`, `filter_params.json` and `figure_params.json`.
-- **Steps:**
-  1. **Count matrix.** Rows are every designed `ref_id`, columns are
-     samples in figure order, and missing counts are 0. Write
-     `count_matrix.csv`.
-  2. **Matrix filter** across all samples. Write
-     `count_matrix_filtered.csv` and `filter_report.csv`, and print
-     per-library peptides kept/removed to stderr.
-  3. **Read statistics.** Parse the paired-mode cutadapt and bowtie2 logs:
-     `raw_read_pairs`, `trim_rate`, `concordant_map_rate`,
-     `concordant_multimap_rate`, `overall_map_rate`.
-  4. **Per-sample QC**, written to `qc_summary.csv`. Columns ending in
-     `_rate`, `pct_mapped_to_other_library` and `pct_library_covered*` are
-     fractions (0–1), not percentages.
-     - `pct_mapped_to_other_library`;
-     - `n_designed_peptides`;
-     - `n_peptides_detected`/`pct_library_covered` (≥ 1 read) and the
-       `_min10` versions;
-     - `n_dropouts`;
-     - `median_count_detected`;
-     - `gini_own_library`;
-     - `shannon_entropy` and `normalized_shannon_entropy` (H / log2 of the
-       designed library size).
-  5. **Figures per group** (all samples and each IP):
-     - `rank_abundance.png`;
-     - `lorenz_curves.png`;
-     - `batch_correlation_<library>.png`: Pearson r of log1p counts over
-       group-filtered peptides, with treatment colour strips. The colour
-       scale is clipped at 0, so negative r shows as 0;
-     - `shannon_entropy.png`;
-     - `pca_samples.png` and `pca_scores.csv` (see
-       [Figure groups](#figure-groups-and-colouring)).
-- **Failure modes:**
-  - **A missing or empty `counts.tsv` is an error.** Before building the
-    matrix, the script checks every sample and exits listing all missing
-    or empty files. `summarize.sbatch` then stops before the figure
-    scripts.
-  - A missing `cutadapt.log`/`bowtie2.log` prints a warning and leaves
-    that sample's read statistics blank.
-  - A truncated log raises `AttributeError`.
-
-### completeness_figures.py
-- **Inputs:** sample sheets, `combined_metadata.csv`, `count_matrix.csv`,
-  `filter_params.json` (`coverage_min_count`) and `figure_params.json`
-  (`xtick_rotation`, `detection_histogram_ncols`).
-- **Outputs (per group):**
-  - `coverage_bar.png`: % of own library detected, solid ≥ 10 reads over
-    pale ≥ 1 read.
-  - `rarefaction_curves.png`: expected peptides detected at subsampled
-    depths. This uses Hurlbert's (1971) exact formula, computed in log
-    space with `gammaln` to avoid overflow. A dashed line marks the full
-    library size.
-  - `rarefaction_curves_min10.png`: the same for ≥ 10 reads, using a
-    binomial-thinning approximation (`scipy.stats.binom`).
-  - `detection_histogram.png`: one panel per sample. A "never detected"
-    bar plus a symlog histogram of per-peptide counts, with the 1–9-read
-    band shaded. The panel title gives the missing/below-threshold counts.
-
-### evenness_summary_figure.py
-- **Inputs:** sample sheets, `combined_metadata.csv`, `count_matrix.csv`,
-  `figure_params.json` (`outlier_threshold`, `xtick_rotation`).
-- **Output:** `evenness_summary.png` per group.
-  - Each sample's detected own-library peptides are drawn as a P10–P90
-    bar plus a median marker, on a log y axis.
-  - Peptides with ≤ `outlier_threshold` reads are drawn individually as
-    black "near-dropout" markers.
-  - Tick labels carry near-dropout and missing (0-read) counts, or
-    "(clean)" when both are zero.
-
-### overview_figure.py
-- **Inputs:** as for the evenness figure, plus `filter_params.json`
-  (`coverage_min_count`).
-- **Output:** `overview_all_samples.png` per group, with two stacked
-  panels.
-  - The top panel shows coverage as solid ≥ 10 over pale ≥ 1 bars,
-    labelled with the ≥ 10 count. Its title gives the designed library
-    size from the reference metadata (e.g. "115,753 designed (Vir3)"), one
-    entry per library in the group.
-  - The bottom panel is the evenness plot, with near-dropout and missing
-    counts on its tick labels.
-- The file name is the same in the per-IP folders, where it covers only
-  that IP's samples.
-
-### top_peptides.py
-- **Inputs:**
-  - sample sheets and `combined_metadata.csv`;
-  - `count_matrix.csv` for the heatmap and `count_matrix_filtered.csv`
-    for the tables;
-  - `filter_params.json`;
-  - `figure_params.json` (`heatmap_n_top_variable_peptides`,
-    `top_abundant_n_peptides`, `heatmap_tick_fontsize`).
-- **Normalisation:** CPM per sample, over its own library's raw total,
-  because depth differs several-fold between samples. All samples must
-  share one library.
-- **Outputs:**
-  - `top_variable_heatmap.png` per group: the top N (100) peptides by
-    variance of log10(CPM + 1) within the group, among peptides passing
-    the group's filter.
-    - Rows are clustered (average linkage) and columns are in treatment
-      order under a colour strip.
-    - Rows are labelled `source_id | organism | protein start-end`, with
-      names shortened.
-  - `results/top_abundant_peptides.csv`: long format, one row per
-    sample × rank (top 20). Columns: `tc_id`, `ip`, `treatment`, `rank`,
-    `ref_id`, `peptide_label`, `read_pairs`, `cpm`,
-    `fraction_of_sample_reads`, `organism`, `protein_name`, `start`/`end`,
-    `peptide_aa`.
-  - `results/top_abundant_peptides_wide.csv`: a rank × sample grid of
-    labels, with column headers `<ip> <treatment> <tc_id>`.
-
-### differential_enrichment.py
+### Script details
 - **Method:** see [Differential enrichment](#differential-enrichment).
 - **Inputs:** sample sheets, `combined_metadata.csv`, `count_matrix.csv`
   (raw counts), `de_params.json`, `filter_params.json`.
@@ -867,29 +671,14 @@ There is no retry loop. A failed array task shows as a non-zero exit in
     - `organism_enrichment.png`.
 - **Threads:** `SLURM_CPUS_PER_TASK`.
 
-### differential.sbatch
-- Activates `phipseq` and runs `differential_enrichment.py`.
-- Requests 8 CPUs, 32G and 4 h. It is separate from `summarize.sbatch`
-  because the GLM fits are far heavier than the figure scripts.
+#### differential.sbatch
+- Activates `phipseq` and runs `differential_enrichment.py` with the
+  sample sheets in `assets/phipseq1/`.
+- Requests 8 CPUs, 32G and 4 h.
 
 ## Known issues
 
-These are findings from a code review that have not been fixed. They are
-listed so readers know the current behaviour.
-
-**Pipeline / shell**
-- **Subsample mode aborts on real data.** Under `set -o pipefail`,
-  `zcat … | head` kills `zcat` with SIGPIPE (exit 141), so
-  `run_sample.sh … <N>` fails whenever the input has more than N reads.
-  Full runs are unaffected.
-- **A failed run can leave a partial `counts.tsv`**, because the alignment
-  pipeline writes directly to it. A later `summarize` without a dependency
-  will use it.
-- **A config error in `run_sample.sh` surfaces late.** The `eval` of the
-  Python config step returns 0 even if the Python fails, so the script
-  stops only later, with an "unbound variable" error.
-
-**Differential enrichment**
+**Differential enrichment (legacy)**
 - **An IP whose only treatment is the reference crashes the script**
   (`pd.concat([])`).
 - **Stale figures can remain after a rerun.** If an IP has no enriched

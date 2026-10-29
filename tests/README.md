@@ -42,7 +42,7 @@ All under `/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_n
     `zcat <lane file> | head -n <4N> | gzip`:
     - N = 70,000 read pairs per lane for L001–L003;
     - N = 200,000 for `PhIP_Seq1_35`, which is on L006 only.
-- **`data/samples.tsv`:** those 7 rows of `reference/samples.tsv`.
+- **`data/samples.tsv`:** those 7 rows of `assets/phipseq1/samples.tsv`.
 - **`old_repo/`:** `git archive` of `nemo` at the commit in
   `OLD_PIPELINE_COMMIT`. Only its `reference/paths.json` (`fastq_dir`,
   `run_dir`) and `reference/samples.tsv` were edited, to point at the test
