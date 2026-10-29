@@ -135,7 +135,7 @@ def configure(args):
 #   Out: dict {ref_id: read-pair count}; only peptides seen at least once are present.
 #   Used by build_matrix() to assemble the peptide x sample matrix, after
 #   check_counts_files() has confirmed the file exists and is non-empty.
-# counts.tsv is written by run_sample.sh as "<ref_id>\t<count>" lines, e.g.
+# counts.tsv is written by COUNT_PEPTIDES as "<ref_id>\t<count>" lines, e.g.
 #   "CoV|BCA25643.133.BC1\t61"
 def load_counts(tc_id):
     path = RESULTS_DIR / tc_id / "counts.tsv"
@@ -153,7 +153,7 @@ def load_counts(tc_id):
 #   Out: nothing; exits with an error listing every missing/empty file.
 #   Used by main() before build_matrix(). A missing file would otherwise become
 #   an all-zero column that silently breaks the QC and PCA; an empty (0-byte)
-#   file usually means run_sample.sh failed part-way. All problems are
+#   file usually means the per-sample steps failed part-way. All problems are
 #   collected first so a single run reports every affected sample at once.
 def check_counts_files(samples):
     problems = []
@@ -165,8 +165,8 @@ def check_counts_files(samples):
             problems.append(f"  {tc_id}: empty {path}")
     if problems:
         # sys.exit with a string prints it to stderr and exits with status 1,
-        # so summarize.sbatch (set -e) stops before the figure scripts run.
-        sys.exit("ERROR: counts.tsv missing or empty for these samples (re-run run_sample.sh for "
+        # so the COUNT_MATRIX task fails and Nextflow stops before the figure steps.
+        sys.exit("ERROR: counts.tsv missing or empty for these samples (re-run the pipeline for "
                  "them, or drop them from the sample sheet):\n" + "\n".join(problems))
 
 
@@ -178,7 +178,7 @@ def check_counts_files(samples):
 #   Used by main(); written out as count_matrix.csv and used by everything else.
 def build_matrix(samples, meta):
     """One peptide x sample matrix of paired-end fragment counts (one
-    count per aligned read pair -- see run_sample.sh's counting logic)."""
+    count per aligned read pair -- see COUNT_PEPTIDES's counting logic)."""
     # Load every sample's {ref_id: count} dict, keyed by tc_id (dicts keep insertion
     # order, so columns end up in sample-sheet order).
     cols = {}
@@ -262,7 +262,7 @@ def parse_bowtie2_paired_log(path):
 def sample_readstats(tc_id):
     """cutadapt/bowtie2 pair-level QC stats for one sample. One log file
     per tool per sample now (lanes already merged and R1/R2 already
-    trimmed/aligned together upstream in run_sample.sh), so there's nothing
+    trimmed/aligned together upstream by CUTADAPT/BOWTIE2_ALIGN), so there's nothing
     left to sum across lanes/mates the way this used to."""
     # Start with NaN ("not a number" = missing) for everything, so a missing
     # log simply leaves its columns empty rather than crashing (with a warning
@@ -278,7 +278,7 @@ def sample_readstats(tc_id):
     if cpath.exists():
         raw, written = parse_cutadapt_paired_log(cpath)  # unpack the returned 2-tuple
         stats["raw_read_pairs"] = raw  # pairs straight off the sequencer
-        # Fraction of pairs that kept an adapter match in both mates (run_sample.sh
+        # Fraction of pairs that kept an adapter match in both mates (CUTADAPT
         # uses --discard-untrimmed). Conditional expression guards against /0.
         stats["trim_rate"] = written / raw if raw else float("nan")
     else:

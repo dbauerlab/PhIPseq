@@ -45,4 +45,7 @@ eval "$(conda shell.bash hook)"
 conda activate phipseq
 
 # Run the differential-enrichment analysis (settings from reference/de_params.json).
-python "$PROJECT_DIR/scripts/differential_enrichment.py"
+# The sample sheets moved to assets/phipseq1/, so pass them explicitly
+# (differential_enrichment.py takes them as its two optional arguments).
+python "$PROJECT_DIR/scripts/differential_enrichment.py" \
+  "$PROJECT_DIR/assets/phipseq1/samples.tsv" "$PROJECT_DIR/assets/phipseq1/samples_meta.csv"
