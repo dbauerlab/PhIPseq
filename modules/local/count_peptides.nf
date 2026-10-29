@@ -3,6 +3,7 @@
 // mate-1-only), then count them per reference name (column 3). Was: the
 // counting pipe at the end of scripts/run_sample.sh.
 process COUNT_PEPTIDES {
+    label 'samtools'
     tag "${meta.id}"
     publishDir "${params.outdir}/results/${meta.id}", mode: 'copy', saveAs: { fn -> 'counts.tsv' }
 

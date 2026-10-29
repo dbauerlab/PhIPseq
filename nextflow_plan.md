@@ -490,3 +490,11 @@ Recorded as the work goes; the sections above remain the agreed plan.
    The reports are now disabled when `--outdir` is protected.
 6. **The test set has 7 samples, not 6.** `PhIP_Seq1_35` (L006 only) was
    added, so the single-lane path is tested alongside lane merging.
+7. **First full run (2026-10-28) failed: wrong resources for four processes.**
+   `conf/crick.config` set modules with `withName:` blocks. These replaced
+   (rather than merged with) the same-named blocks in `conf/base.config`.
+   BUILD_INDEX, CUTADAPT, BOWTIE2_ALIGN and COUNT_PEPTIDES therefore ran
+   with the defaults (1 CPU, 8 GB, 2 h), and every full-size alignment hit
+   the 2 h limit (SLURM exit 140). The small test was too small to notice.
+   Modules are now selected by label. `nextflow config -profile crick,phipseq1`
+   shows the resources and modules for every process.

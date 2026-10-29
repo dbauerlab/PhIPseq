@@ -1,5 +1,6 @@
 // bowtie2 index of the combined reference. Was: scripts/build_index.sbatch.
 process BUILD_INDEX {
+    label 'bowtie2'
     publishDir "${params.outdir}/reference", mode: 'copy'
 
     input:

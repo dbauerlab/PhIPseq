@@ -4,6 +4,7 @@
 // straight into `samtools view -F 4 -f 64` is kept as a BAM instead, and
 // COUNT_PEPTIDES applies that filter -- the same records are counted.
 process BOWTIE2_ALIGN {
+    label 'bowtie2_samtools'
     tag "${meta.id}"
     publishDir "${params.outdir}/results/${meta.id}", mode: 'copy',
         saveAs: { fn -> fn.endsWith('.bowtie2.log') ? 'bowtie2.log' : (params.save_bam ? fn : null) }

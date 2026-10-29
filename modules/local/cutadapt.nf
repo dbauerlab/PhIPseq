@@ -3,6 +3,7 @@
 // adapter (--pair-filter=any, the default). Was: the cutadapt step of
 // scripts/run_sample.sh (same flags; -j from params.cutadapt_threads).
 process CUTADAPT {
+    label 'cutadapt'
     tag "${meta.id}"
     publishDir "${params.outdir}/results/${meta.id}", mode: 'copy', pattern: '*.cutadapt.log',
         saveAs: { fn -> 'cutadapt.log' }
