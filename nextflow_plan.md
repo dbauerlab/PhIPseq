@@ -506,3 +506,16 @@ Recorded as the work goes; the sections above remain the agreed plan.
    all/IP4/IP5. Resource requests were then cut to the trace's peak use
    plus headroom (`conf/base.config`). Alignment, the largest step, took
    ≤ 59 min and ≤ 231 MB per sample.
+9. **M7 + M8 done (2026-10-29).** The old pipeline was removed after the
+   tag `scripts-pipeline-final` (local, not pushed). The sample sheets
+   moved to `assets/phipseq1/` and the README was rewritten. Checks run
+   on the cleaned branch:
+   - small test: 74/74 files identical to the old pipeline's test output;
+   - full PhIP_Seq1 run (per-sample steps resumed, all aggregation and
+     figure steps re-run): 146/146 identical to `phipseq_lib2`;
+   - legacy differential enrichment, run through the edited
+     `scripts/differential.sbatch` on the Nextflow output: 48/48 files
+     identical to `phipseq_lib2/results/differential_vs_beads/`;
+   - `git grep` finds no live references to removed files. Only "ported
+     from"/"was" notes and the untouched legacy differential files
+     mention them.
