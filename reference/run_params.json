@@ -1,5 +1,0 @@
-{
-  "lanes": ["L006"],
-  "bowtie_threads": 4,
-  "cutadapt_threads": 2
-}
