@@ -22,7 +22,7 @@ summaries).
 
 ### Full run: PhIP_Seq1 (31 samples)
 
-- **Baseline:** `/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_lib2`,
+- **Baseline:** `/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq1`,
   the old pipeline's `run_dir` for this run. It is listed in `protect_dirs`,
   so the pipeline refuses to write there.
 - **Run:**
@@ -57,10 +57,10 @@ All under `/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_n
      `evenness_summary_figure.py`, `overview_figure.py` and
      `top_peptides.py`.
 
-  This mirrors how `phipseq_lib2` itself was produced: 29 samples on
+  This mirrors how `phipseq1` itself was produced: 29 samples on
   L001–L003, then `PhIP_Seq1_35`/`_36` on L006. The committed
   `run_params.json` says `["L006"]`, which matches only those last two.
-  `baseline/reference/` symlinks to `phipseq_lib2/reference/`.
+  `baseline/reference/` symlinks to `phipseq1/reference/`.
 - **Run:**
   ```bash
   nextflow run main.nf -profile crick,test --outdir <dir>

@@ -1,6 +1,6 @@
 {
   "fastq_dir": "/nemo/stp/babs/inputs/sequencing/data/bauerd/tiphaine.cayol/PM26049/primary_data/20260908_LH00442_0295_B23KG35LT3/fastq",
-  "cov_xlsx": "/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_lib2/data/CoV_Library_Reference.xlsx",
-  "vir3_csv": "/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_lib2/data/virscan3.peptide.metadata.csv",
-  "run_dir": "/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_lib2"
+  "cov_xlsx": "/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/reference/CoV_Library_Reference.xlsx",
+  "vir3_csv": "/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/reference/virscan3.peptide.metadata.csv",
+  "run_dir": "/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq1"
 }

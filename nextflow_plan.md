@@ -519,3 +519,10 @@ Recorded as the work goes; the sections above remain the agreed plan.
    - `git grep` finds no live references to removed files. Only "ported
      from"/"was" notes and the untouched legacy differential files
      mention them.
+10. **Baseline folders renamed (2026-12-01).** `phipseq_lib2` is now
+    `phipseq1/` and `phipseq_lib1` is now `phipseq_pilot/`; the mentions
+    of `phipseq_lib2` above refer to what is now `phipseq1/`. The library
+    design files (`--cov_xlsx`, `--vir3_csv`) were copied to the project's
+    shared `reference/` folder and are now defaults in `conf/crick.config`.
+    `protect_dirs`, `reference/paths.json`, `tests/README.md` and the
+    `phipseq_nf_test/baseline/reference/` symlinks point at the new paths.
