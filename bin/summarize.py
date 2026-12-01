@@ -746,7 +746,7 @@ def main_qc_summary(args):
 
 
 # main_core_figures: 4. draw every core figure for one figure group (+ PCA if
-# all samples share one library). The old main() looped over all groups here;
+# the group's samples share one library). The old main() looped over all groups here;
 # Nextflow now runs this once per group (--group).
 def main_core_figures(args):
     samples, colors = load_samples(args.samples, args.samples_meta)
@@ -759,14 +759,17 @@ def main_core_figures(args):
     # List of group dicts (name, samples, fig_dir, title_suffix, style_col);
     # also creates the per-IP figure folders. Only --group is drawn.
     groups = [select_group(figure_groups(samples, FIG_DIR), args.group)]
-    libraries = samples["library"].unique()  # numpy array of distinct library names
-    # PCA only makes sense when all samples share one library (peptide sets differ
-    # between libraries), so it is skipped entirely for mixed-library runs.
-    pca_written = len(libraries) == 1
-    if not pca_written:
-        print(f"Skipping PCA: samples span several libraries ({', '.join(libraries)}).", file=sys.stderr)
 
     for group in groups:
+        # PCA only makes sense when the group's samples share one library
+        # (peptide sets differ between libraries), so it is skipped for a
+        # group spanning several. In a mixed run, single-library groups
+        # (e.g. one ip per library) still get one.
+        libraries = group["samples"]["library"].unique()  # numpy array of distinct library names
+        pca_written = len(libraries) == 1
+        if not pca_written:
+            print(f"Skipping PCA{group['title_suffix']}: samples span several libraries "
+                  f"({', '.join(libraries)}).", file=sys.stderr)
         plot_rank_abundance(mat, lib_of_ref, group, colors)
         plot_lorenz(mat, lib_of_ref, group, colors)
         plot_batch_correlation(mat, lib_of_ref, group, colors)

@@ -114,10 +114,6 @@ header saying what the step does.
 
 ## Known limitations
 
-- **One library per run.** A run mixing `CoV` and `Vir3` samples fails at
-  the top-peptide steps, after alignment.
-- **The CoV library has not been run through Nextflow yet.** It is
-  supported, but only Vir3 data has been validated.
 - **One FASTQ folder per run.** Top-up sequencing in another folder must
   be combined by hand.
 - **Differential enrichment is a separate legacy step**, with its own copy

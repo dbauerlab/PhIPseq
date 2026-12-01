@@ -545,3 +545,18 @@ Recorded as the work goes; the sections above remain the agreed plan.
     - legacy differential enrichment via the new `differential.sbatch`
       arguments, on the full Nextflow output: 48/48 files byte-identical to
       `phipseq1/results/differential_vs_beads/`.
+12. **Mixed-library runs supported (2026-12-01).** A run with both CoV and
+    Vir3 samples used to fail at the end: `top_peptides.py` exited for any
+    sheet spanning libraries. Now the top-variable heatmap and the PCA are
+    skipped (with a log message) only for figure groups whose samples span
+    libraries, and the top-abundant tables take each sample's peptides from
+    its own library. Before, the PCA check looked at the whole sheet, so a
+    mixed run had no PCA even for single-library groups. Checks:
+    - small single-library test, every step re-run: 74/74 identical;
+    - pilot data (4 CoV + 2 Vir3, `phipseq_nf_pilot/`), subsampled to 200k
+      read pairs per sample: completes; the `all` group skips heatmap and
+      PCA, `CoV_QC` gets both, and each sample's top peptides are from its
+      own library.
+    `-resume` does not notice edits to `bin/` scripts: an early re-check
+    reused the old heatmap/table results. Equivalence checks after code
+    changes must run without `-resume`.

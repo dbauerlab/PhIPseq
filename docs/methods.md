@@ -119,9 +119,10 @@ per group.
     top `pca_n_top_variable_peptides` (5,000) by variance.
   - Each plot has its own axes, so positions are not comparable between
     groups. Scores (PC1–PC5) go to `pca_scores.csv` in each figures folder.
-  - PCA is skipped, with a stderr message, if samples span several
-    libraries, or if a group has fewer than 3 samples or fewer than 2
-    passing peptides.
+  - PCA is skipped, with a stderr message, if the group's samples span
+    several libraries, or if a group has fewer than 3 samples or fewer
+    than 2 passing peptides. In a mixed-library run, a group with one
+    library's samples (e.g. one `ip` per library) still gets a PCA.
 
 ## Reference data
 
@@ -301,8 +302,10 @@ checked.
   - the filter params, `heatmap_n_top_variable_peptides`,
     `top_abundant_n_peptides` and `heatmap_tick_fontsize`.
 - **Normalisation:** CPM per sample, over its own library's raw total,
-  because depth differs several-fold between samples. All samples must
-  share one library.
+  because depth differs several-fold between samples.
+- **Mixed-library runs:** the heatmap is skipped, with a stderr message,
+  for a group whose samples span several libraries (as for PCA). The
+  tables take each sample's top peptides from its own library.
 - **Outputs:**
   - `top_variable_heatmap.png` per group: the top N (100) peptides by
     variance of log10(CPM + 1) within the group, among peptides passing

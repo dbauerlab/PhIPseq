@@ -69,8 +69,10 @@ Rules:
   `samples_meta.csv`. Override them with the `treatment_colors` param.
 - Samples are ordered by `ip`, then treatment, then `samples.tsv` order.
   The sort is plain text, so `IP10` comes before `IP4`.
-- **Keep a run to one library** (all `CoV` or all `Vir3`). A run that
-  mixes them currently fails at the top-peptide steps, after alignment.
+- **A run can mix libraries** (`CoV` and `Vir3` samples). Figures that
+  compare samples across peptides (PCA, top-variable heatmap) are drawn
+  only for groups whose samples share one library, so give each library
+  its own `ip` if you want them.
 - For differential enrichment, each `ip` also needs mock-IP samples with
   treatment `Phage & beads` (see
   [differential_enrichment.md](differential_enrichment.md)).
@@ -141,7 +143,9 @@ sbatch $PHIPSEQ_REPO_DIR/run_nextflow.sbatch -profile crick -params-file params.
   folder, unless `NXF_WORK` is set or you pass `-work-dir`. Put it on
   scratch.
 - **Resume** after a failure or a change by adding `-resume` to the same
-  command, from the same folder. Finished steps are reused.
+  command, from the same folder. Finished steps are reused. Resume does
+  not notice edits to the pipeline's own `bin/` scripts: after changing
+  pipeline code, run without `-resume`.
 - **Interactive runs.** For short runs you can instead run
   `module load Nextflow/25.10.2; nextflow run $PHIPSEQ_REPO_DIR/main.nf -profile crick -params-file params.yaml`
   from an interactive session.

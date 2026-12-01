@@ -205,7 +205,8 @@ process TOP_VARIABLE_HEATMAP {
     path treatment_colors
 
     output:
-    path 'figures/**', type: 'file', emit: figures
+    // optional: no heatmap for a group whose samples span several libraries.
+    path 'figures/**', type: 'file', emit: figures, optional: true
     path "${group}.log", emit: log
 
     script:

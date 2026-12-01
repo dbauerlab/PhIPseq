@@ -173,8 +173,8 @@ def peptide_labels(meta, ref_ids):
 # ---------------------------------------------------------------------------
 def cpm_matrix(mat_filtered, mat_raw, lib_of_ref, samples):
     """Counts per million for the filtered matrix's own-library peptides,
-    scaled by each sample's raw own-library read total; all samples here
-    share one library, so this is one peptides x samples frame
+    scaled by each sample's raw own-library read total. Callers pass one
+    library's samples, so this is one peptides x samples frame
     (other-library peptides dropped)."""
     libraries = samples["library"].unique()  # distinct libraries in the sample sheet
     if len(libraries) != 1:
@@ -352,13 +352,22 @@ def main_heatmap(args):
     # Raw counts (every peptide); the first column (ref_id) becomes the row index.
     mat_raw = pd.read_csv(args.count_matrix, index_col=0)
 
-    # heatmap: raw matrix, filtered within each group by plot_top_variable_heatmap
-    # log10(CPM + 1), element-wise over the whole DataFrame (all samples, as
-    # before; the group's columns are picked out inside the plot function).
-    log_cpm_raw = np.log10(cpm_matrix(mat_raw, mat_raw, lib_of_ref, samples) + 1)
     # Only --group is drawn (Nextflow runs this once per group).
-    for group in [select_group(figure_groups(samples, FIG_DIR), args.group)]:
-        plot_top_variable_heatmap(log_cpm_raw, mat_raw, meta, group, colors)
+    group = select_group(figure_groups(samples, FIG_DIR), args.group)
+    group_samples = group["samples"]
+    # Peptides differ between libraries, so variance across samples only
+    # makes sense within one. A group spanning several libraries gets no
+    # heatmap (like the PCA in summarize.py core-figures).
+    libraries = group_samples["library"].unique()
+    if len(libraries) != 1:
+        print(f"Skipping top-variable heatmap for {group['name']}: samples span several libraries "
+              f"({', '.join(libraries)}).", file=sys.stderr)
+        return
+    # heatmap: raw matrix, filtered within the group by plot_top_variable_heatmap.
+    # log10(CPM + 1), element-wise. CPM is computed per sample column, so
+    # using only the group's samples gives the same values as using all.
+    log_cpm_raw = np.log10(cpm_matrix(mat_raw, mat_raw, lib_of_ref, group_samples) + 1)
+    plot_top_variable_heatmap(log_cpm_raw, mat_raw, meta, group, colors)
 
 
 def main_tables(args):
@@ -370,10 +379,19 @@ def main_tables(args):
     mat_raw = pd.read_csv(args.count_matrix, index_col=0)
     mat = pd.read_csv(args.count_matrix_filtered, index_col=0)
 
-    # CPM of the filtered matrix (denominators still from the raw matrix).
-    cpm = cpm_matrix(mat, mat_raw, lib_of_ref, samples)
-
-    table = top_abundant_table(mat, cpm, meta, samples)  # long format
+    # Each sample's top peptides come from its own library, so the table is
+    # built one library at a time (CPM of the filtered matrix, denominators
+    # from the raw matrix), then put back in plotting order. A single-library
+    # run is one pass.
+    parts = []
+    for library in samples["library"].unique():
+        lib_samples = samples[samples["library"] == library]
+        cpm = cpm_matrix(mat, mat_raw, lib_of_ref, lib_samples)
+        parts.append(top_abundant_table(mat, cpm, meta, lib_samples))
+    order = {tc_id: i for i, tc_id in enumerate(samples["tc_id"])}  # plotting position of each sample
+    table = pd.concat(parts, ignore_index=True)
+    # Stable sort by sample position keeps each sample's rows in rank order.
+    table = table.sort_values("tc_id", key=lambda s: s.map(order), kind="stable").reset_index(drop=True)
     out = Path("top_abundant_peptides.csv")
     table.to_csv(out, index=False)  # index=False: don't write the 0..n row numbers
     # Reshape long -> wide: one row per rank, one column per sample, cells =
