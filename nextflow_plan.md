@@ -560,3 +560,19 @@ Recorded as the work goes; the sections above remain the agreed plan.
     `-resume` does not notice edits to `bin/` scripts: an early re-check
     reused the old heatmap/table results. Equivalence checks after code
     changes must run without `-resume`.
+13. **CoV path validated on the full pilot (2026-12-01).** All reads of the
+    pilot (6 samples, 160–190M read pairs each; 4h44m on `ncpu`) were run
+    and compared with `phipseq_pilot/` (old scripts at nemo commit
+    fa03acd). The following are byte-identical:
+    - reference FASTA, metadata and bowtie2 index;
+    - every sample's `counts.tsv` and `bowtie2.log`;
+    - `count_matrix.csv`.
+    The 14 `qc_summary.csv` columns the old run had are identical too.
+    Expected differences:
+    - `cutadapt.log`: only the temp-file paths and run time;
+    - `qc_summary.csv`: six columns added since fa03acd;
+    - figures: restyled and split into figure groups since fa03acd;
+    - files added since fa03acd (filtered matrix, filter report,
+      top-abundant tables);
+    - `summary.md`: dropped.
+    Report: `phipseq_nf_pilot/runs/full/compare_vs_phipseq_pilot.txt`.

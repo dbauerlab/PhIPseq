@@ -54,6 +54,11 @@ and the legacy differential step gives the same 48 files on the Nextflow
 output. The old scripts are kept in git under the tag
 `scripts-pipeline-final`.
 
+The CoV library path was checked on the pilot run, which has 4 CoV and 2
+Vir3 samples. The reference, every sample's counts and the count matrix are
+byte-identical to the old pipeline's, and so are the QC summary columns
+both versions share. See [nextflow_plan.md](nextflow_plan.md), item 13.
+
 ## Repository structure
 
 ```
