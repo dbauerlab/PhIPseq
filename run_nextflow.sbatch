@@ -4,11 +4,11 @@
 # partition (conf/crick.config) -- so it needs one CPU but must outlive the
 # longest task, hence the long wall-time.
 #
-# Submit from the directory that should hold Nextflow's work/ folder and
-# .nextflow.log (e.g. a run folder on scratch), passing the profiles and any
-# extra options:
-#   sbatch /path/to/PhIPseq/run_nextflow.sbatch -profile crick,phipseq1 --outdir /path/to/outdir
-#   sbatch /path/to/PhIPseq/run_nextflow.sbatch -profile crick,phipseq1 --outdir /path/to/outdir -resume
+# Submit from the directory that should hold .nextflow.log and this job's
+# log (e.g. the run's project folder), passing the profile, the run's params
+# file and any extra options:
+#   sbatch /path/to/PhIPseq/run_nextflow.sbatch -profile crick -params-file params.yaml
+#   sbatch /path/to/PhIPseq/run_nextflow.sbatch -profile crick -params-file params.yaml -resume
 #
 # SLURM runs a copy of this script from its spool directory, so the script
 # cannot find the pipeline from its own path. Export the checkout location

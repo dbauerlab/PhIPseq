@@ -526,3 +526,22 @@ Recorded as the work goes; the sections above remain the agreed plan.
     shared `reference/` folder and are now defaults in `conf/crick.config`.
     `protect_dirs`, `reference/paths.json`, `tests/README.md` and the
     `phipseq_nf_test/baseline/reference/` symlinks point at the new paths.
+11. **Run data moved out of profiles (2026-12-01).** Profiles now only say
+    how the pipeline runs (`crick`, `test`). A run's data (sample sheets,
+    FASTQ folder, outdir, `protect_dirs`) goes in a `-params-file` kept
+    with the project; `conf/phipseq1.config` became
+    `assets/phipseq1/params.yaml`, with `assets/params_template.yaml` as a
+    starting point. Params from `-params-file` are visible when
+    `nextflow.config` is read, so the config-time `protect_dirs` check
+    (item 5) still keeps reports out of protected folders (tested). The
+    conda env path moved from `nextflow.config` to `conf/crick.config`.
+    The legacy differential step takes the run folder and sample sheets as
+    arguments (`PHIPSEQ_RUN_DIR`), so `reference/paths.json` is gone. Docs
+    were split: `README.md` (overview), `docs/usage.md` (new data),
+    `docs/methods.md`, `docs/differential_enrichment.md`, and
+    `assets/phipseq1/README.md` (run notes and results). Checks:
+    - small test via `-profile crick -params-file`, from scratch: 74/74
+      identical to the old pipeline's test output;
+    - legacy differential enrichment via the new `differential.sbatch`
+      arguments, on the full Nextflow output: 48/48 files byte-identical to
+      `phipseq1/results/differential_vs_beads/`.

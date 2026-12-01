@@ -2,7 +2,7 @@
 // PhIP-seq library QC pipeline: raw paired-end FASTQ -> per-peptide counts ->
 // count matrix, QC summary, QC figures and top-peptide tables.
 //
-//   nextflow run main.nf -profile crick,phipseq1 --outdir <dir>
+//   nextflow run main.nf -profile crick -params-file params.yaml
 //
 // See docs/usage.md for parameters and outputs.
 

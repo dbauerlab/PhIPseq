@@ -27,7 +27,7 @@ summaries).
   so the pipeline refuses to write there.
 - **Run:**
   ```bash
-  sbatch run_nextflow.sbatch -profile crick,phipseq1 --outdir <dir>
+  sbatch run_nextflow.sbatch -profile crick -params-file assets/phipseq1/params.yaml --outdir <dir>
   ```
 
 ### Small test (`-profile test`, 7 samples)

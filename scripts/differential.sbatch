@@ -1,51 +1,47 @@
 #!/bin/bash
-# Differential enrichment of peptides vs the reference treatment (the
-# "Phage & beads" mock IP; see scripts/differential_enrichment.py and
-# reference/de_params.json), per IP.
-# Reads count_matrix.csv, so it must run after summarize.sbatch:
+# LEGACY (not yet part of the Nextflow pipeline): differential enrichment of
+# peptides vs the reference treatment (the "Phage & beads" mock IP; see
+# scripts/differential_enrichment.py and reference/de_params.json), per IP.
+#
+# Runs on a finished Nextflow output folder (its --outdir), which must hold
+# results/count_matrix.csv and reference/combined_metadata.csv:
 #
 #   export PHIPSEQ_REPO_DIR=/path/to/PhIPseq   # once per shell session
-#   sbatch --dependency=afterok:<summarize_job_id> scripts/differential.sbatch
+#   sbatch --output=<run_dir>/logs/%x-%j.out \
+#     $PHIPSEQ_REPO_DIR/scripts/differential.sbatch <run_dir> <samples.tsv> <samples_meta.csv>
 #
-# (or with no --dependency if count_matrix.csv is already up to date).
-# PHIPSEQ_REPO_DIR is required for the same reason as in summarize.sbatch:
-# SLURM runs a spooled copy of this script, so its own location can't be
-# used to find the repo. More CPUs than summarize.sbatch: PyDESeq2 fits
-# ~100k peptide-wise GLMs per IP and parallelises over SLURM_CPUS_PER_TASK.
+# <samples.tsv> and <samples_meta.csv> are the sample sheets the pipeline ran
+# with. Output goes to <run_dir>/results/<output_dir>/ (output_dir is set in
+# reference/de_params.json; currently differential_vs_beads/).
 #
-# Output goes to <run_dir>/results/<output_dir>/ (de_params.json; currently
-# differential_vs_beads/) (per-contrast CSVs,
-# differential_results.csv, enrichment_summary.csv, organism_summary.csv,
-# and figures).
+# PHIPSEQ_REPO_DIR is required because SLURM runs a spooled copy of this
+# script, so its own location can't be used to find the repo. The Python env
+# defaults to the shared phipseq conda env; set PHIPSEQ_CONDA_ENV to use
+# another. PyDESeq2 fits ~100k peptide-wise GLMs per IP and parallelises over
+# SLURM_CPUS_PER_TASK.
 
-# #SBATCH lines are comments to bash but options to `sbatch` (see
-# run_sample.sbatch for details).
-# Name shown in `squeue`/`sacct` listings.
 #SBATCH --job-name=phipseq_differential
-# CPU cores reserved; exported as $SLURM_CPUS_PER_TASK, which
-# differential_enrichment.py passes to PyDESeq2 as its worker count.
+#SBATCH --partition=ncpu
 #SBATCH --cpus-per-task=8
-# Memory reserved for the job.
 #SBATCH --mem=32G
-# Wall-clock limit, hours:minutes:seconds (4 hours).
 #SBATCH --time=04:00:00
 
-# Strict mode: -e stop on the first failing command, -u error on unset
-# variables, -o pipefail make a pipeline fail if any stage in it fails.
 set -euo pipefail
 
-# ${VAR:?message}: use PHIPSEQ_REPO_DIR, or stop with this error message if
-# it is unset/empty.
-PROJECT_DIR="${PHIPSEQ_REPO_DIR:?Set PHIPSEQ_REPO_DIR to the repo checkout path before submitting (see header comment above)}"
+PROJECT_DIR="${PHIPSEQ_REPO_DIR:?Set PHIPSEQ_REPO_DIR to the repo checkout path before submitting}"
+CONDA_ENV="${PHIPSEQ_CONDA_ENV:-/nemo/stp/babs/working/bootj/.conda/envs/phipseq}"
 
-# Make the `conda` shell function available in this non-interactive job
-# (`conda shell.bash hook` prints the setup code; eval runs it), then
-# activate the phipseq env, which provides pydeseq2/pandas/matplotlib.
+if [ $# -ne 3 ]; then
+  echo "Usage: sbatch differential.sbatch <run_dir> <samples.tsv> <samples_meta.csv>" >&2
+  exit 1
+fi
+export PHIPSEQ_RUN_DIR="$1"
+SAMPLES_TSV="$2"
+SAMPLES_META="$3"
+
+# Make `conda activate` work in this non-interactive job, then activate the
+# env that provides pydeseq2/pandas/matplotlib.
 eval "$(conda shell.bash hook)"
-conda activate phipseq
+conda activate "$CONDA_ENV"
 
-# Run the differential-enrichment analysis (settings from reference/de_params.json).
-# The sample sheets moved to assets/phipseq1/, so pass them explicitly
-# (differential_enrichment.py takes them as its two optional arguments).
-python "$PROJECT_DIR/scripts/differential_enrichment.py" \
-  "$PROJECT_DIR/assets/phipseq1/samples.tsv" "$PROJECT_DIR/assets/phipseq1/samples_meta.csv"
+python "$PROJECT_DIR/scripts/differential_enrichment.py" "$SAMPLES_TSV" "$SAMPLES_META"

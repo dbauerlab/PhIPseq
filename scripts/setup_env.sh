@@ -5,8 +5,7 @@
 # This only provisions the Python side of the pipeline (pandas, numpy,
 # matplotlib, scipy, openpyxl, pydeseq2 -- see environment.yml).
 # cutadapt/bowtie2/samtools are provided by
-# the HPC module system instead -- see reference/hpc_modules.json and the
-# `module load` lines in scripts/*.sbatch.
+# the HPC module system instead (conf/crick.config).
 #
 # Run it as: bash scripts/setup_env.sh  (needs the `conda` command on PATH).
 #

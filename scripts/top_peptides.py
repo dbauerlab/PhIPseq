@@ -23,6 +23,7 @@ Usage: top_peptides.py [samples_tsv] [samples_meta_csv]
 """
 # --- Imports -----------------------------------------------------------------
 import json  # to read the reference/*.json config files
+import os  # os.environ: the run folder (PHIPSEQ_RUN_DIR)
 import sys  # sys.exit for fatal errors, sys.stderr for progress messages
 from pathlib import Path  # object-oriented file paths ("/" joins path parts)
 
@@ -53,11 +54,11 @@ from sample_groups import figure_groups, load_samples, sample_label, treatment_l
 # Repo root: this file is scripts/top_peptides.py, so go up two levels.
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 
-# run_dir (where results/ and generated reference data live) is configured
-# in reference/paths.json, a hand-maintained config file kept in the repo
-# checkout -- separate from run_dir itself.
-_paths = json.loads((PROJECT_DIR / "reference" / "paths.json").read_text())  # dict of paths
-RUN_DIR = Path(_paths["run_dir"])  # the data directory (may live anywhere)
+# This module is kept only for the helpers differential_enrichment.py imports
+# (its own main() is replaced by bin/top_peptides.py in the Nextflow
+# pipeline). run_dir is only used by that main(); it comes from
+# PHIPSEQ_RUN_DIR, as in differential_enrichment.py.
+RUN_DIR = Path(os.environ.get("PHIPSEQ_RUN_DIR", "."))  # the data directory (may live anywhere)
 RESULTS_DIR = RUN_DIR / "results"  # count matrices are read, tables written, here
 FIG_DIR = RESULTS_DIR / "figures"  # all-samples heatmap here; per-IP ones in FIG_DIR/<ip>/
 # Per-peptide annotation (ref_id -> library, organism, protein, ...) from build_reference.py.

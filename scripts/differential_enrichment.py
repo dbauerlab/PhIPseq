@@ -65,9 +65,10 @@ mock IP) rather than an IP result.
                       i.e. likely a bead / plastic binder. Off (column
                       absent) when the mock IP is the reference.
 
-Reads <run_dir>/results/count_matrix.csv (raw integer counts),
-reference/samples.tsv + samples_meta.csv, and
-<run_dir>/reference/combined_metadata.csv. Writes, under
+Reads <run_dir>/results/count_matrix.csv (raw integer counts), the two
+sample sheets, and <run_dir>/reference/combined_metadata.csv. <run_dir> is
+the Nextflow pipeline's --outdir, given in the PHIPSEQ_RUN_DIR environment
+variable. Writes, under
 <run_dir>/results/<output_dir>/ (de_params.json; "differential_vs_beads"):
   differential_results.csv   all peptides x all contrasts (long format)
   enrichment_summary.csv     per contrast: n tested / enriched / depleted,
@@ -82,8 +83,8 @@ reference/samples.tsv + samples_meta.csv, and
   <ip>/top_hits/<treatment>_vs_<reference>_top<N>.png
                              normalised counts of each contrast's top hits
 
-Usage: differential_enrichment.py [samples_tsv] [samples_meta_csv]
-  (default to reference/samples.tsv and reference/samples_meta.csv)
+Usage: PHIPSEQ_RUN_DIR=<run_dir> differential_enrichment.py <samples_tsv> <samples_meta_csv>
+  (normally run through scripts/differential.sbatch, which sets PHIPSEQ_RUN_DIR)
 Threads: SLURM_CPUS_PER_TASK if set, else 1.
 """
 # --- standard library ---
@@ -132,11 +133,15 @@ from top_peptides import draw_peptide_heatmap, peptide_label, short_name
 # Repo root: this file is scripts/differential_enrichment.py, so go up two levels.
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 
-# run_dir (where results/ and generated reference data live) is configured
-# in reference/paths.json, a hand-maintained config file kept in the repo
-# checkout -- separate from run_dir itself.
-_paths = json.loads((PROJECT_DIR / "reference" / "paths.json").read_text())
-RUN_DIR = Path(_paths["run_dir"])
+# run_dir: the pipeline output folder (Nextflow --outdir), holding
+# results/count_matrix.csv and reference/combined_metadata.csv. It comes from
+# the PHIPSEQ_RUN_DIR environment variable (set by scripts/differential.sbatch
+# from its first argument), so no file in the repo is edited per run.
+if not os.environ.get("PHIPSEQ_RUN_DIR"):
+    sys.exit("ERROR: set PHIPSEQ_RUN_DIR to the pipeline output folder (Nextflow --outdir)")
+if len(sys.argv) != 3:
+    sys.exit("Usage: PHIPSEQ_RUN_DIR=<run_dir> differential_enrichment.py <samples_tsv> <samples_meta_csv>")
+RUN_DIR = Path(os.environ["PHIPSEQ_RUN_DIR"])
 RESULTS_DIR = RUN_DIR / "results"  # count_matrix.csv is read from here
 META_CSV = RUN_DIR / "reference" / "combined_metadata.csv"  # per-peptide annotation (ref_id index)
 
