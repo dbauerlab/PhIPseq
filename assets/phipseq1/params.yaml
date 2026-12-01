@@ -1,0 +1,22 @@
+# PhIP_Seq1 run: 31 Vir3 samples, IP4 + IP5 (see README.md in this folder).
+#
+#   sbatch $PHIPSEQ_REPO_DIR/run_nextflow.sbatch -profile crick \
+#     -params-file $PHIPSEQ_REPO_DIR/assets/phipseq1/params.yaml --outdir <dir>
+#
+# Paths must be absolute: Nextflow resolves relative paths against the launch
+# directory, not this file. These assume the repo is checked out at
+# /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/PhIPseq.
+
+samples:      /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/PhIPseq/assets/phipseq1/samples.tsv
+samples_meta: /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/PhIPseq/assets/phipseq1/samples_meta.csv
+fastq_dir:    /nemo/stp/babs/inputs/sequencing/data/bauerd/tiphaine.cayol/PM26049/primary_data/20260908_LH00442_0295_B23KG35LT3/fastq
+
+# lanes: not set -- each sample's lanes are detected from its FASTQ files
+# (29 samples on L001-L003, PhIP_Seq1_35/36 on L006).
+# cov_xlsx, vir3_csv: the shared defaults in conf/crick.config.
+# outdir: given on the command line.
+
+# The old pipeline's output for this run: the equivalence baseline, never
+# written to.
+protect_dirs:
+  - /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq1

@@ -1,0 +1,24 @@
+# Parameters for one PhIP-seq run. Copy this file into your project folder,
+# fill it in, and pass it to the pipeline:
+#
+#   sbatch $PHIPSEQ_REPO_DIR/run_nextflow.sbatch -profile crick -params-file params.yaml
+#
+# Use absolute paths: Nextflow resolves relative paths against the folder you
+# launch from, not this file. docs/usage.md explains every setting; any
+# param in nextflow.config can also be set here.
+
+# --- Required -------------------------------------------------------------
+samples:      /path/to/project/samples.tsv        # tab-separated: tc_id, library, sample_prefix
+samples_meta: /path/to/project/samples_meta.csv   # comma-separated: sample, ip, treatment
+fastq_dir:    /path/to/fastq                      # holds <sample_prefix>_L###_R{1,2}_001.fastq.gz
+outdir:       /path/to/project/results_dir        # where results are written
+
+# --- Optional -------------------------------------------------------------
+# lanes: [L001, L002]     # default: every lane found for each sample
+# save_bam: true          # also publish each sample's aligned-reads BAM
+# protect_dirs:           # folders the pipeline must never write into
+#   - /path/to/an/earlier/run
+
+# Library design files: the Crick defaults are in conf/crick.config.
+# cov_xlsx: /path/to/CoV_Library_Reference.xlsx
+# vir3_csv: /path/to/virscan3.peptide.metadata.csv
