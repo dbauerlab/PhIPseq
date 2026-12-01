@@ -11,3 +11,5 @@ null/
 
 # Pipeline output, if --outdir points inside the checkout
 results/
+# ...but keep the equivalence test reports
+!tests/results/

@@ -1,0 +1,44 @@
+Compared 37 files present in both: 27 identical.
+Baseline-only: 1, Nextflow-only: 30.
+MISSING in Nextflow output: results/summary.md
+EXTRA in Nextflow output:   results/count_matrix_filtered.csv
+EXTRA in Nextflow output:   results/figures/CoV_QC/batch_correlation_CoV.png
+EXTRA in Nextflow output:   results/figures/CoV_QC/coverage_bar.png
+EXTRA in Nextflow output:   results/figures/CoV_QC/detection_histogram.png
+EXTRA in Nextflow output:   results/figures/CoV_QC/evenness_summary.png
+EXTRA in Nextflow output:   results/figures/CoV_QC/lorenz_curves.png
+EXTRA in Nextflow output:   results/figures/CoV_QC/overview_all_samples.png
+EXTRA in Nextflow output:   results/figures/CoV_QC/pca_samples.png
+EXTRA in Nextflow output:   results/figures/CoV_QC/pca_scores.csv
+EXTRA in Nextflow output:   results/figures/CoV_QC/rank_abundance.png
+EXTRA in Nextflow output:   results/figures/CoV_QC/rarefaction_curves.png
+EXTRA in Nextflow output:   results/figures/CoV_QC/rarefaction_curves_min10.png
+EXTRA in Nextflow output:   results/figures/CoV_QC/shannon_entropy.png
+EXTRA in Nextflow output:   results/figures/CoV_QC/top_variable_heatmap.png
+EXTRA in Nextflow output:   results/figures/Vir3_QC/batch_correlation_Vir3.png
+EXTRA in Nextflow output:   results/figures/Vir3_QC/coverage_bar.png
+EXTRA in Nextflow output:   results/figures/Vir3_QC/detection_histogram.png
+EXTRA in Nextflow output:   results/figures/Vir3_QC/evenness_summary.png
+EXTRA in Nextflow output:   results/figures/Vir3_QC/lorenz_curves.png
+EXTRA in Nextflow output:   results/figures/Vir3_QC/overview_all_samples.png
+EXTRA in Nextflow output:   results/figures/Vir3_QC/rank_abundance.png
+EXTRA in Nextflow output:   results/figures/Vir3_QC/rarefaction_curves.png
+EXTRA in Nextflow output:   results/figures/Vir3_QC/rarefaction_curves_min10.png
+EXTRA in Nextflow output:   results/figures/Vir3_QC/shannon_entropy.png
+EXTRA in Nextflow output:   results/figures/Vir3_QC/top_variable_heatmap.png
+EXTRA in Nextflow output:   results/figures/rarefaction_curves_min10.png
+EXTRA in Nextflow output:   results/figures/shannon_entropy.png
+EXTRA in Nextflow output:   results/filter_report.csv
+EXTRA in Nextflow output:   results/top_abundant_peptides.csv
+EXTRA in Nextflow output:   results/top_abundant_peptides_wide.csv
+DIFFERS: results/figures/batch_correlation_CoV.png: (pixel comparison failed: Image sizes do not match expected size: (1020, 1020, 3) actual size (967, 1394, 3))
+DIFFERS: results/figures/batch_correlation_Vir3.png: (pixel comparison failed: Image sizes do not match expected size: (660, 660, 3) actual size (688, 1227, 3))
+DIFFERS: results/figures/coverage_bar.png: (pixel comparison failed: Image sizes do not match expected size: (600, 1050, 3) actual size (680, 1404, 3))
+DIFFERS: results/figures/detection_histogram.png: (pixel comparison failed: Image sizes do not match expected size: (600, 3600, 3) actual size (1183, 2830, 3))
+DIFFERS: results/figures/evenness_summary.png: (pixel comparison failed: Image sizes do not match expected size: (825, 1560, 3) actual size (1305, 1560, 3))
+DIFFERS: results/figures/lorenz_curves.png: (pixel comparison failed: Image sizes do not match expected size: (900, 900, 3) actual size (819, 1008, 3))
+DIFFERS: results/figures/overview_all_samples.png: (pixel comparison failed: Image sizes do not match expected size: (825, 2040, 3) actual size (1755, 1380, 3))
+DIFFERS: results/figures/rank_abundance.png: (pixel comparison failed: Image sizes do not match expected size: (750, 1050, 3) actual size (707, 1130, 3))
+DIFFERS: results/figures/rarefaction_curves.png: (pixel comparison failed: Image sizes do not match expected size: (750, 1050, 3) actual size (740, 1171, 3))
+DIFFERS: results/qc_summary.csv: shape (6, 14) vs (6, 20)
+RESULT: 41 difference(s)

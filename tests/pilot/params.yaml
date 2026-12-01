@@ -1,0 +1,12 @@
+# Pilot run (4 CoV + 2 Vir3) used to check the CoV library path against the
+# old pipeline's output in phipseq_pilot/. Paths assume the shared checkout
+# in tiphaine.cayol/PhIPseq; pass --outdir on the command line.
+# samples_meta.csv is made up: the pilot had no IP metadata, so each library
+# gets its own ip group, giving one mixed figure group (all) and two
+# single-library ones (CoV_QC, Vir3_QC).
+samples:      /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/PhIPseq/tests/pilot/samples.tsv
+samples_meta: /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/PhIPseq/tests/pilot/samples_meta.csv
+fastq_dir:    /nemo/stp/babs/inputs/sequencing/data/bauerd/tiphaine.cayol/PM26049/primary_data/20260810_LH00442_0282_A23G2Y5LT3/fastq
+protect_dirs:
+  - /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_pilot
+  - /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq1

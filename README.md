@@ -59,6 +59,18 @@ Vir3 samples. The reference, every sample's counts and the count matrix are
 byte-identical to the old pipeline's, and so are the QC summary columns
 both versions share. See [nextflow_plan.md](nextflow_plan.md), item 13.
 
+| Test | Result |
+|---|---|
+| PhIP_Seq1 full run (31 samples, Vir3) | 146/146 files identical |
+| Legacy differential enrichment on the Nextflow output | 48/48 files identical |
+| Small test (`-profile test`, 7 samples) | 74/74 files identical |
+| Pilot full run (4 CoV + 2 Vir3) | reference, counts, count matrix and shared QC columns identical |
+
+[tests/README.md](tests/README.md) says how to rerun each test. The
+comparison reports are in [tests/results/](tests/results/). The old
+pipeline versions that made the baselines are tagged `run-phipseq1` and
+`run-pilot`.
+
 ## Repository structure
 
 ```
@@ -77,7 +89,7 @@ PhIPseq/
 │   └── phipseq1/                 # PhIP_Seq1: sample sheets, params file, notes
 ├── docs/                         # usage, methods, differential enrichment
 ├── envs/                         # exact export of the phipseq conda env
-├── tests/                        # compare_outputs.py + test dataset notes
+├── tests/                        # compare_outputs.py, test notes, pilot inputs, results
 ├── run_nextflow.sbatch           # SLURM head job
 ├── environment.yml               # conda env spec (used to build the phipseq env)
 ├── nextflow_plan.md              # conversion plan + implementation log
@@ -116,6 +128,21 @@ goes in, what comes out and who calls it. Comments next to the code cover
 the pandas/numpy/matplotlib idioms and the statistics: CPM, Gini, Lorenz,
 Shannon entropy, Hurlbert rarefaction and PCA. Each Nextflow module has a
 header saying what the step does.
+
+## Next steps
+
+1. **Port differential enrichment into the pipeline.** Today it is a
+   separate legacy step (`scripts/`, `reference/*.json`). Porting it would
+   remove the duplicated filter and figure settings. The 48 files in
+   `phipseq1/results/differential_vs_beads/` are the baseline to match.
+2. **Add containers.** Build a Singularity/Docker image from
+   `envs/phipseq.explicit.txt` plus the three tools, and add a
+   `singularity` profile. That would end the dependence on NEMO's modules
+   and a personal conda env, and would let the pipeline run outside the
+   Crick.
+
+Rerun the small test (and the pilot, for changes that affect CoV or mixed
+runs) after either change. See [tests/README.md](tests/README.md).
 
 ## Known limitations
 

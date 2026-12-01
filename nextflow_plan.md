@@ -575,4 +575,20 @@ Recorded as the work goes; the sections above remain the agreed plan.
     - files added since fa03acd (filtered matrix, filter report,
       top-abundant tables);
     - `summary.md`: dropped.
-    Report: `phipseq_nf_pilot/runs/full/compare_vs_phipseq_pilot.txt`.
+    Report: `tests/results/pilot_full.txt`.
+14. **Test folders cleaned up (2026-12-01).** The small test's data and
+    baseline moved from `phipseq_nf_test/` to `phipseq_test_data/`.
+    `conf/test.config` was repointed, and a from-scratch `-profile test`
+    run there gave 74/74 identical. Before deleting the run folders:
+    - comparison reports were saved to `tests/results/`;
+    - the pilot inputs were saved to `tests/pilot/`;
+    - the PhIP_Seq1 report was regenerated from the last full run
+      (146/146).
+
+    Then these were deleted, with their task folders removed from the work
+    dir using `nextflow clean`:
+    - `phipseq_nf_test/` (its runs and `old_repo/`, which
+      `git archive run-phipseq1` recreates);
+    - `phipseq_nf_full/`, `phipseq_nf_full_m7/` and `phipseq_nf_pilot/`.
+
+    Paths to these folders in items 10 and 12 are historical.

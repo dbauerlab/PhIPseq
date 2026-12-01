@@ -1,7 +1,7 @@
 # Equivalence tests
 
 The Nextflow pipeline must reproduce the old script-based pipeline (commit
-`ad95395` on `nemo`) exactly. `compare_outputs.py` checks this file by file:
+`ad95395`, tag `run-phipseq1`) exactly. `compare_outputs.py` checks this file by file:
 
 ```bash
 python tests/compare_outputs.py <baseline_dir> <nextflow_outdir>
@@ -32,8 +32,8 @@ summaries).
 
 ### Small test (`-profile test`, 7 samples)
 
-All under `/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_nf_test/`
-(not in git):
+All under `/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_test_data/`
+(not in git; `baseline/` is read-only and listed in `protect_dirs`):
 
 - **`data/fastq/`:** 7 PhIP_Seq1 samples, so both the lane-merge and the
   single-lane path run.
@@ -43,13 +43,11 @@ All under `/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_n
     - N = 70,000 read pairs per lane for L001–L003;
     - N = 200,000 for `PhIP_Seq1_35`, which is on L006 only.
 - **`data/samples.tsv`:** those 7 rows of `assets/phipseq1/samples.tsv`.
-- **`old_repo/`:** `git archive` of `nemo` at the commit in
-  `OLD_PIPELINE_COMMIT`. Only its `reference/paths.json` (`fastq_dir`,
-  `run_dir`) and `reference/samples.tsv` were edited, to point at the test
-  data.
 - **`baseline/`:** the old pipeline's output on the test data. It was made
-  by running, from `old_repo/` with the three tool modules and the
-  `phipseq` env loaded:
+  from `git archive run-phipseq1`, with only its `reference/paths.json`
+  (`fastq_dir`, `run_dir`) and `reference/samples.tsv` edited to point at
+  the test data. From that copy, with the three tool modules and the
+  `phipseq` env loaded, the steps were:
   1. `run_sample.sh` for the six L001–L003 samples, with `run_params.json`
      `lanes = ["L001","L002","L003"]`;
   2. `run_sample.sh` for `PhIP_Seq1_35`, with `lanes = ["L006"]`;
@@ -63,6 +61,44 @@ All under `/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_n
   `baseline/reference/` symlinks to `phipseq1/reference/`.
 - **Run:**
   ```bash
-  nextflow run main.nf -profile crick,test --outdir <dir>
-  python tests/compare_outputs.py .../phipseq_nf_test/baseline <dir>
+  sbatch run_nextflow.sbatch -profile crick,test --outdir <dir>
+  python tests/compare_outputs.py .../phipseq_test_data/baseline <dir>
   ```
+  About 5 minutes. Run it without `-resume` after changing `bin/`:
+  Nextflow does not notice edits there.
+
+### Pilot: CoV library and mixed runs (6 samples)
+
+The only run with CoV samples, and the only one mixing libraries (4 CoV +
+2 Vir3, 160–190M read pairs each).
+
+- **Baseline:** `/nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_pilot`,
+  made by older scripts (commit `fa03acd`, tag `run-pilot`). Outputs added
+  since then (extra QC columns, figure groups, new tables) show up as
+  differences, so it is not a zero-difference test. What must match is
+  the reference, every sample's `counts.tsv` and `bowtie2.log`,
+  `count_matrix.csv`, and the `qc_summary.csv` columns both have.
+- **Inputs:** `tests/pilot/`. `samples_meta.csv` is made up so the run
+  has one mixed figure group (`all`) and two single-library ones.
+- **Run** (about 5 hours):
+  ```bash
+  sbatch run_nextflow.sbatch -profile crick -params-file tests/pilot/params.yaml --outdir <dir>
+  python tests/compare_outputs.py .../phipseq_pilot <dir>
+  ```
+
+## Results
+
+Reports from `compare_outputs.py` are in `results/`. The run folders
+themselves were deleted after recording.
+
+| Test | Date | Result | Report |
+|---|---|---|---|
+| PhIP_Seq1 full run (31 samples, Vir3) | 2026-10-29 | 146/146 files identical | `results/phipseq1_full.txt` |
+| Legacy differential enrichment on the Nextflow output | 2026-12-01 | 48/48 files byte-identical (checked with `cmp`) | — |
+| Small test, `-profile test` | 2026-12-01 | 74/74 files identical | `results/small_test.txt` |
+| Pilot full run (4 CoV + 2 Vir3) | 2026-12-01 | every required file identical; the rest differ as expected | `results/pilot_full.txt` |
+
+The PhIP_Seq1 report was regenerated on 2026-12-01 from the last full
+Nextflow run (after the M7 clean-up). Since then, the Python code has
+changed only for mixed-library runs, which PhIP_Seq1 is not. Every change
+was checked with the small test.

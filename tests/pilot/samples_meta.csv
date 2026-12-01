@@ -1,0 +1,7 @@
+sample,ip,treatment
+TC_1,CoV_QC,CoV library
+TC_2,CoV_QC,CoV library
+TC_3,CoV_QC,CoV library
+TC_4,CoV_QC,CoV library
+TC_5,Vir3_QC,Vir3 library
+TC_6,Vir3_QC,Vir3 library

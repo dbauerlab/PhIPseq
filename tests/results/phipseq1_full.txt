@@ -1,0 +1,3 @@
+Compared 146 files present in both: 146 identical.
+Baseline-only: 0, Nextflow-only: 0.
+RESULT: zero differences
