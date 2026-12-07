@@ -88,9 +88,13 @@ Rules:
   is sorted as plain text (`IP10` before `IP4`). Fix any column's order
   with `level_order`, e.g. `level_order: {treatment: [Vir3 only, Phage & beads]}`;
   values you leave out follow, in the default order.
-- **Colours** come from the 20-colour `tab20` palette in that order. More
-  than 20 values reuse colours (the pipeline warns). Override them with
-  `colours`, e.g. `colours: {treatment: {Vir3 only: black}}`.
+- **Colours** come from the 20-colour `tab20` palette in that order. With
+  several `colour_by` columns, the later ones get a different palette
+  (`Dark2`, then `Set1`, `Accent`, `Set2`; `tab20b` when a column has more
+  values than that palette holds), so a colour means one thing even in
+  strips side by side. More than 20 values reuse colours (the pipeline
+  warns). Override any of them with `colours`, e.g.
+  `colours: {treatment: {Vir3 only: black}}`.
 - **Replicates** are numbered 1, 2, … among samples sharing every
   `split_by` and `group_by` value, in `samples.tsv` order.
 - **Folder names.** `split_by` values are made safe for folder names

@@ -176,6 +176,14 @@ Every bin/ tool reads this single table with `keep_default_na=False`. The tools 
   `quote` mode fails on Excel's doubled quotes.
 - **Missing values** are blank, `NA`, `N/A`, `NaN` and `nan`. `NA` is
   light grey and is always listed last unless `level_order` places it.
+- **One palette per colour column** (added after review): the first column
+  keeps `tab20`; later columns get `Dark2`, `Set1`, `Accent`, `Set2` in
+  turn (`tab20b` if a column has more values than that palette holds). The
+  choice is made in `sample_metadata.nf` and written into the plot config.
+  Single-colour runs are unchanged.
+- **Warnings** for a `level_order` or `colours` value that matches nothing
+  in the sheet. The metadata is read, and the table and config written,
+  as explicit UTF-8.
 - **`null`, `false` or an empty value means "not set"** for the role
   params. `--split_by null` on the command line arrives as the string
   `"null"`.

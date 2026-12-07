@@ -107,7 +107,11 @@ describes the params.
   so the per-split figures are directly comparable. Colours come from
   `tab20` in the column's value order (first appearance in the metadata
   file, or `level_order`), with `NA` in light grey and optional overrides
-  from the `colours` param. More than 20 values wrap and reuse colours.
+  from the `colours` param. Later `colour_by` columns use a different
+  qualitative palette (`Dark2`, `Set1`, `Accent`, `Set2` in turn, or
+  `tab20b` when the column has more values than that palette holds), so
+  their colours don't repeat the first column's. More than 20 values wrap
+  and reuse colours.
   With several `colour_by` columns, each per-sample figure is drawn once
   per column (Nextflow runs one task per group and column), with a
   `_by_<column>` file-name suffix; the two heatmaps are drawn once with

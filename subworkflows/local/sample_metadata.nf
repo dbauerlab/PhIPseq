@@ -31,6 +31,10 @@ def naLevel() { 'NA' }
 // Cell values that mean "no value". Compared after trimming whitespace.
 def missingValues() { ['', 'NA', 'N/A', 'NaN', 'nan'] }
 
+// Qualitative matplotlib palettes for the second, third, ... colour_by
+// columns, with how many colours each holds (the first column uses tab20).
+def laterPalettes() { [['Dark2', 8], ['Set1', 9], ['Accent', 8], ['Set2', 8]] }
+
 // Columns the merged table already has, which a metadata column may not reuse.
 def reservedColumns() { ['tc_id', 'sample_prefix', 'replicate'] }
 
@@ -271,8 +275,18 @@ def buildSamplePlan(rows, sample_cols, errors) {
             errors << "--split_by ${split_col}: values ${v*.value.collect { "'${it}'" }.join(', ')} all become folder '${k}'"
         }
     }
+    // Palette per colour column: the first gets tab20; later ones a palette
+    // of clearly different colours (Dark2, Set1, Accent, Set2 in turn), so
+    // one colour never means two things in strips side by side. A column
+    // with more levels than its palette holds gets the 20-colour tab20b.
     def colours = colour.withIndex().collect { col, i ->
-        [index: i, column: col, suffix: colour.size() > 1 ? "_by_${safeName(col)}" : '']
+        def n = levels[col].count { it != naLevel() }
+        def palette = 'tab20'
+        if (i > 0) {
+            def (name, size) = laterPalettes()[(i - 1) % laterPalettes().size()]
+            palette = n <= size ? name : 'tab20b'
+        }
+        [index: i, column: col, suffix: colour.size() > 1 ? "_by_${safeName(col)}" : '', palette: palette]
     }
     colours.groupBy { it.suffix }.findAll { k, v -> v.size() > 1 }.each { k, v ->
         errors << "--colour_by: columns ${v*.column.join(', ')} give the same file name suffix '${k}'"
@@ -293,7 +307,7 @@ def buildSamplePlan(rows, sample_cols, errors) {
     def csv = ([columns] + table.collect { t -> columns.collect { t[it] } })
         .collect { line -> line.collect { csvField(it) }.join(',') }.join('\n') + '\n'
     def config = [
-        colour_by    : colours.collect { [column: it.column, suffix: it.suffix] },
+        colour_by    : colours.collect { [column: it.column, suffix: it.suffix, palette: it.palette] },
         split_by     : split_col,
         group_by     : group,
         style_by     : style_col,

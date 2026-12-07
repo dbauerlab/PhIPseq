@@ -10,9 +10,11 @@ row per sample, already in plotting order (sorted by the group_by columns),
 with a `replicate` column. Blank and missing metadata values are already
 the level "NA". The plot config (JSON) says which columns play which role:
 
-  colour_by   list of {column, suffix}: every per-sample figure is drawn
-              once per colour column; `suffix` ("" when there is only one
-              colour column, else "_by_<column>") goes into the file names
+  colour_by   list of {column, suffix, palette}: every per-sample figure is
+              drawn once per colour column; `suffix` ("" when there is only
+              one colour column, else "_by_<column>") goes into the file
+              names; `palette` is the matplotlib colour map for its levels
+              (tab20 for the first column, a different one for later ones)
   split_by    column whose values give the per-value figure groups, or null
   group_by    the columns the table was sorted by
   style_by    column for line styles / marker shapes, or null (= split_by
@@ -147,7 +149,9 @@ def colour_scheme(index):
     if not 0 <= index < len(entries):
         sys.exit(f"ERROR: --colour-index {index}, but there are {len(entries)} colour_by column(s)")
     column = entries[index]["column"]
-    return {"column": column, "colors": level_colors(column), "suffix": entries[index]["suffix"]}
+    # .get(): configs written before palettes were added have none -> tab20.
+    palette = entries[index].get("palette", "tab20")
+    return {"column": column, "colors": level_colors(column, palette), "suffix": entries[index]["suffix"]}
 
 
 # colour_schemes()
@@ -157,22 +161,23 @@ def colour_schemes():
     return [colour_scheme(i) for i in range(len(CONFIG["colour_by"]))]
 
 
-# level_colors(column)
-#   In:  a colour_by column.
+# level_colors(column, palette="tab20")
+#   In:  a colour_by column; the name of a qualitative matplotlib colour map.
 #   Out: dict level -> matplotlib colour (RGBA tuple or override string).
 #   Called by: colour_scheme() above.
-def level_colors(column):
+def level_colors(column, palette="tab20"):
     """One colour per level, fixed across every figure (so the per-split
-    figures are directly comparable): tab20 in the column's level order
+    figures are directly comparable): the palette in the column's level order
     (built from every row of the metadata sheet, not just this run's
     samples, so it stays the same across subsets), NA in light grey, then
     the `colours` param's overrides for this column."""
-    # tab20: matplotlib's qualitative palette of 20 distinct colours.
-    cmap = plt.get_cmap("tab20")
+    # A qualitative colour map: tab20 (20 distinct colours) for the first
+    # colour column, e.g. Dark2 (8) for the second.
+    cmap = plt.get_cmap(palette)
     levels = [lv for lv in CONFIG["levels"][column] if lv != NA_LEVEL]
     # Dict comprehension: i-th level -> i-th tab20 colour. cmap(int) picks
-    # that palette entry; `% cmap.N` (N = 20) wraps around, so a 21st
-    # level would reuse the first colour.
+    # that palette entry; `% cmap.N` (N = number of colours) wraps around,
+    # so a level past the end would reuse the first colour.
     colors = {lv: cmap(i % cmap.N) for i, lv in enumerate(levels)}
     colors[NA_LEVEL] = NA_COLOR
     # Replace any entries given explicitly in the colours param.
