@@ -214,3 +214,18 @@ Every bin/ tool reads this single table with `keep_default_na=False`. The tools 
     PNGs, one `pca_scores.csv` and the two heatmaps with stacked strips.
   - Checked by eye: the strips and legends, the plate-ordered all-samples
     figures with plate-prefixed labels, and NA last.
+- **phipseq1, full run** (`assets/phipseq1/params.yaml`, `colour_by:
+  treatment`, `split_by: ip`, no `-resume`): 146/146 files identical to
+  the baseline, with nothing missing or extra. The report is the same as
+  `tests/results/phipseq1_full.txt`.
+- **Pilot, full run** (`tests/pilot/params.yaml`, `colour_by: treatment`,
+  `split_by: ip`): the same list of differences as
+  `tests/results/pilot_full.txt`, line for line. The reference, every
+  sample's `counts.tsv` and `bowtie2.log`, `count_matrix.csv` and the shared
+  `qc_summary.csv` columns all still match.
+- `results/sample_metadata.csv` is skipped by `compare_outputs.py`, as the
+  old pipelines did not write it. It is present in all four runs.
+- The two full runs started before the palette commit (`4a39dc0`). The
+  small test was run again afterwards on the final code: 74/74 identical.
+  The first colour column always gets tab20, so the palette change cannot
+  alter single-column runs.

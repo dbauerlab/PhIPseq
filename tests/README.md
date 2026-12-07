@@ -13,6 +13,8 @@ python tests/compare_outputs.py <baseline_dir> <nextflow_outdir>
 - Everything else: byte-identical. On a mismatch it also reports a
   cell-level CSV diff or a pixel-level PNG comparison, to show *how* they
   differ. Any mismatch still counts.
+- `results/sample_metadata.csv` is skipped. The old pipeline had no such
+  file, so it cannot be compared.
 
 It exits 0 only for zero differences with no file missing on either side.
 Run it in the `phipseq` env (it uses pandas/matplotlib for the diff
@@ -98,6 +100,9 @@ themselves were deleted after recording.
 | Small test, `-profile test` | 2026-12-01 | 74/74 files identical | `results/small_test.txt` |
 | Pilot full run (4 CoV + 2 Vir3) | 2026-12-01 | every required file identical; the rest differ as expected | `results/pilot_full.txt` |
 | Small test after the metadata-roles change (`colour_by: treatment`, `split_by: ip`) | 2026-12-07 | 74/74 files identical | — |
+| PhIP_Seq1 full run after the metadata-roles change | 2026-12-07 | 146/146 files identical | `results/phipseq1_full.txt` (unchanged) |
+| Pilot full run after the metadata-roles change | 2026-12-07 | same differences as the 2026-12-01 report, line for line | `results/pilot_full.txt` (unchanged) |
+| Small test after the palette change (commit `4a39dc0`) | 2026-12-07 | 74/74 files identical | `results/small_test.txt` (unchanged) |
 
 The PhIP_Seq1 report was regenerated on 2026-12-01 from the last full
 Nextflow run (after the M7 clean-up). Since then, the Python code has
