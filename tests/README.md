@@ -97,6 +97,7 @@ themselves were deleted after recording.
 | Legacy differential enrichment on the Nextflow output | 2026-12-01 | 48/48 files byte-identical (checked with `cmp`) | — |
 | Small test, `-profile test` | 2026-12-01 | 74/74 files identical | `results/small_test.txt` |
 | Pilot full run (4 CoV + 2 Vir3) | 2026-12-01 | every required file identical; the rest differ as expected | `results/pilot_full.txt` |
+| Small test after the metadata-roles change (`colour_by: treatment`, `split_by: ip`) | 2026-12-07 | 74/74 files identical | — |
 
 The PhIP_Seq1 report was regenerated on 2026-12-01 from the last full
 Nextflow run (after the M7 clean-up). Since then, the Python code has

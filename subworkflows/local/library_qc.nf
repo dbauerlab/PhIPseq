@@ -1,7 +1,7 @@
 // Count matrix, QC summary, per-group QC figures and top-peptide tables.
 // Was: scripts/summarize.sbatch.
-include { COUNT_MATRIX; QC_SUMMARY; CORE_QC_FIGURES; COMPLETENESS_FIGURES; EVENNESS_FIGURE;
-          OVERVIEW_FIGURE; TOP_VARIABLE_HEATMAP; TOP_ABUNDANT_TABLES } from '../../modules/local/library_qc'
+include { COUNT_MATRIX; QC_SUMMARY; CORE_QC_FIGURES; BATCH_CORRELATION; COMPLETENESS_FIGURES;
+          EVENNESS_FIGURE; OVERVIEW_FIGURE; TOP_VARIABLE_HEATMAP; TOP_ABUNDANT_TABLES } from '../../modules/local/library_qc'
 
 workflow LIBRARY_QC {
     take:
@@ -9,22 +9,25 @@ workflow LIBRARY_QC {
     cutadapt_logs     // [meta, <tc_id>.cutadapt.log]
     bowtie2_logs      // [meta, <tc_id>.bowtie2.log]
     metadata          // combined_metadata.csv
-    samples           // sample sheet
-    samples_meta      // sample metadata
-    treatment_colors  // JSON treatment -> colour overrides ({} if none)
-    groups            // figure groups: ['all', <ip>, ...]
+    sample_table      // samples.tsv + sample metadata, in plotting order (sample_metadata.nf)
+    plot_config       // figure roles, level orders, colour overrides, groups (JSON)
+    groups            // figure groups: ['all', <split_by value>, ...]
+    colours           // colour_by columns: [index, column, suffix] maps
 
     main:
-    COUNT_MATRIX(counts.map { meta, f -> f }.collect(), metadata, samples, samples_meta, treatment_colors)
+    COUNT_MATRIX(counts.map { meta, f -> f }.collect(), metadata, sample_table, plot_config)
     matrix = COUNT_MATRIX.out.matrix
 
     logs = cutadapt_logs.mix(bowtie2_logs).map { meta, f -> f }.collect()
-    QC_SUMMARY(matrix, logs, metadata, samples, samples_meta, treatment_colors)
+    QC_SUMMARY(matrix, logs, metadata, sample_table, plot_config)
 
-    CORE_QC_FIGURES(groups, matrix, QC_SUMMARY.out.qc, metadata, samples, samples_meta, treatment_colors)
-    COMPLETENESS_FIGURES(groups, matrix, metadata, samples, samples_meta, treatment_colors)
-    EVENNESS_FIGURE(groups, matrix, metadata, samples, samples_meta, treatment_colors)
-    OVERVIEW_FIGURE(groups, matrix, metadata, samples, samples_meta, treatment_colors)
-    TOP_VARIABLE_HEATMAP(groups, matrix, metadata, samples, samples_meta, treatment_colors)
-    TOP_ABUNDANT_TABLES(matrix, COUNT_MATRIX.out.matrix_filtered, metadata, samples, samples_meta, treatment_colors)
+    // Once per figure group and colour_by column.
+    CORE_QC_FIGURES(groups, colours, matrix, QC_SUMMARY.out.qc, metadata, sample_table, plot_config)
+    COMPLETENESS_FIGURES(groups, colours, matrix, metadata, sample_table, plot_config)
+    EVENNESS_FIGURE(groups, colours, matrix, metadata, sample_table, plot_config)
+    OVERVIEW_FIGURE(groups, colours, matrix, metadata, sample_table, plot_config)
+    // Once per figure group, one colour strip per colour_by column.
+    BATCH_CORRELATION(groups, matrix, metadata, sample_table, plot_config)
+    TOP_VARIABLE_HEATMAP(groups, matrix, metadata, sample_table, plot_config)
+    TOP_ABUNDANT_TABLES(matrix, COUNT_MATRIX.out.matrix_filtered, metadata, sample_table, plot_config)
 }

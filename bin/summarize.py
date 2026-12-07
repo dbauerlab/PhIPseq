@@ -2,7 +2,7 @@
 """Aggregate per-sample counts into a peptide x sample matrix and a QC report:
 coverage, dropouts, evenness, cross-library mapping, batch reproducibility.
 
-Three subcommands, each run as its own Nextflow process:
+Four subcommands, each run as its own Nextflow process:
 
   count-matrix  Reads <sample-dir>/<tc_id>/counts.tsv for every sample (one
                 paired-end fragment count per peptide, from COUNT_PEPTIDES)
@@ -16,13 +16,19 @@ Three subcommands, each run as its own Nextflow process:
                 qc_summary.csv.
   core-figures  Reads count_matrix.csv, qc_summary.csv and
                 combined_metadata.csv; draws one figure group (--group: "all"
-                or an ip): rank_abundance.png, lorenz_curves.png,
-                batch_correlation_<library>.png, shannon_entropy.png,
-                pca_samples.png and pca_scores.csv, under figures/ (all
-                samples) or figures/<ip>/.
+                or a split_by value) coloured by one colour_by column
+                (--colour-index): rank_abundance.png, lorenz_curves.png,
+                shannon_entropy.png, pca_samples.png and (for the first
+                colour column only) pca_scores.csv, under figures/ (all
+                samples) or figures/<value>/. With several colour_by
+                columns, each PNG name gets a _by_<column> suffix.
+  batch-correlation
+                Reads count_matrix.csv and combined_metadata.csv; draws
+                batch_correlation_<library>.png for one figure group, with
+                one colour strip per colour_by column.
 
-Figures are coloured by treatment and drawn once for all samples and once
-per IP condition (see phipseq_samples.py). Low-count filtering (see
+Figures are drawn once for all samples and once per split_by value (see
+phipseq_samples.py). Low-count filtering (see
 phipseq_filters.py): QC coverage columns are reported at >=1 read and at
 coverage_min_count reads; the PCA and correlation heatmaps apply the
 matrix filter within each figure group, on that group's samples only.
@@ -30,9 +36,9 @@ All outputs are written relative to the current directory (the Nextflow
 task work dir).
 
 Ported from scripts/summarize.py. Changed: the config block (JSON files +
-run_dir -> argparse), and main() split into one function per subcommand
-(the code inside is the same, in the same order). Every other function is
-unchanged.
+run_dir -> argparse), main() split into one function per subcommand, and
+the fixed ip/treatment columns replaced by the configurable figure roles
+(phipseq_samples.py).
 """
 # Standard library: command-line parsing, regular expressions (log parsing),
 # sys (stderr printing), and pathlib for OS-independent path handling.
@@ -63,19 +69,20 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 # module there rather than imported by name here.
 import phipseq_filters
 from phipseq_filters import filter_matrix, passes_filter
-# phipseq_samples: loads/merges the sample sheets, fixes the treatment -> colour map,
-# defines the figure groups (all samples + one per IP) and shared legend helpers.
+# phipseq_samples: loads the sample table, fixes each colour column's level -> colour
+# map, defines the figure groups (all samples + one per split_by value) and shared
+# legend helpers.
 import phipseq_samples
-from phipseq_samples import (LINESTYLE_CYCLE, MARKER_CYCLE, figure_groups, legend_outside, load_samples,
-                             number, sample_label, select_group, style_legend_handles, style_map,
-                             treatment_legend_handles)
+from phipseq_samples import (LINESTYLE_CYCLE, MARKER_CYCLE, color_of, colour_legend_handles, colour_scheme,
+                             colour_schemes, figure_groups, figure_name, legend_outside, load_samples, number,
+                             sample_label, select_group, style_legend_handles, style_map, table_columns)
 
 # Module-level settings used by the functions below, set by configure() from
 # the command line; the placeholders here just document what each one is.
 # Folder holding one sub-folder per sample: <RESULTS_DIR>/<tc_id>/counts.tsv,
 # cutadapt.log, bowtie2.log (the Nextflow process stages them that way).
 RESULTS_DIR = None
-FIG_DIR = Path("figures")  # all-samples figures; per-IP ones go in FIG_DIR/<ip>/
+FIG_DIR = Path("figures")  # all-samples figures; per-split ones go in FIG_DIR/<value>/
 XTICK_ROTATION = None  # degrees to rotate bar-chart sample labels (90)
 HEATMAP_TICK_FONTSIZE = None  # font size of heatmap labels (12)
 # How many of the most variable peptides feed the PCA (5000).
@@ -95,20 +102,23 @@ def parse_args(argv=None):
 
     pm = sub.add_parser("count-matrix", help="count_matrix.csv, count_matrix_filtered.csv, filter_report.csv")
     pq = sub.add_parser("qc-summary", help="qc_summary.csv")
-    pf = sub.add_parser("core-figures", help="rank-abundance, Lorenz, correlation, Shannon, PCA for one group")
-    for sp in (pm, pq, pf):
+    pf = sub.add_parser("core-figures", help="rank-abundance, Lorenz, Shannon, PCA for one group and colour")
+    pb = sub.add_parser("batch-correlation", help="per-library correlation heatmaps for one group")
+    for sp in (pm, pq, pf, pb):
         phipseq_samples.add_args(sp)
         phipseq_filters.add_args(sp)
         sp.add_argument("--metadata", required=True, help="combined_metadata.csv from build_reference.py")
     for sp in (pm, pq):
         sp.add_argument("--sample-dir", required=True, help="folder with one <tc_id>/ sub-folder per sample")
-    for sp in (pq, pf):
+    for sp in (pq, pf, pb):
         sp.add_argument("--count-matrix", default="count_matrix.csv")
+    for sp in (pf, pb):
+        sp.add_argument("--group", required=True, help='figure group to draw: "all" or a split_by value')
+    phipseq_samples.add_colour_arg(pf)
     pf.add_argument("--qc-summary", default="qc_summary.csv")
-    pf.add_argument("--group", required=True, help='figure group to draw: "all" or an ip')
     pf.add_argument("--xtick-rotation", type=number, required=True)
-    pf.add_argument("--heatmap-tick-fontsize", type=number, required=True)
     pf.add_argument("--pca-n-top-variable-peptides", type=int, required=True)
+    pb.add_argument("--heatmap-tick-fontsize", type=number, required=True)
     return p.parse_args(argv)
 
 
@@ -126,8 +136,9 @@ def configure(args):
         RESULTS_DIR = Path(args.sample_dir)
     if args.command == "core-figures":
         XTICK_ROTATION = args.xtick_rotation
-        HEATMAP_TICK_FONTSIZE = args.heatmap_tick_fontsize
         PCA_N_TOP_VARIABLE_PEPTIDES = args.pca_n_top_variable_peptides
+    if args.command == "batch-correlation":
+        HEATMAP_TICK_FONTSIZE = args.heatmap_tick_fontsize
 
 
 # load_counts: read one sample's counts.tsv.
@@ -422,24 +433,24 @@ def own_library_counts(mat, lib_of_ref, srow):
 
 
 # line_legend: legend for the line plots (rank-abundance, Lorenz), placed outside
-#   the axes on the right: one block of treatment colours, then one block
-#   explaining the line styles (ip in the all-samples figure, replicate per IP).
-#   In: ax, figure group dict, treatment -> colour dict, style value -> linestyle dict.
-def line_legend(ax, group, colors, linestyles):
+#   the axes on the right: one block of colour-column levels, then one block
+#   explaining the line styles (split_by in the all-samples figure, replicate per split).
+#   In: ax, figure group dict, colour scheme, style value -> linestyle dict.
+def line_legend(ax, group, colour, linestyles):
     # The two handle lists are concatenated with + into one legend.
-    legend_outside(ax, treatment_legend_handles(group["samples"], colors, kind="line")
+    legend_outside(ax, colour_legend_handles(group["samples"], colour, kind="line")
                    + style_legend_handles(group, linestyles, kind="line"), fontsize=8)
 
 
 # plot_rank_abundance: log-log rank-abundance curve per sample.
-#   In:  mat, lib_of_ref, group (dict from figure_groups), colors (treatment -> colour).
-#   Out: writes <group fig_dir>/rank_abundance.png. Called once per figure group.
+#   In:  mat, lib_of_ref, group (dict from figure_groups), colour (a colour scheme).
+#   Out: writes <group fig_dir>/rank_abundance.png. Called once per figure group and colour.
 # Peptides are ranked by count (rank 1 = most abundant). A flat curve = even
 # library; a steep drop = a few peptides dominate. Zero counts are left out
 # (log scale cannot show 0), so where each line ends = number of peptides detected.
-def plot_rank_abundance(mat, lib_of_ref, group, colors):
+def plot_rank_abundance(mat, lib_of_ref, group, colour):
     """Rank-abundance (log-log) per sample, restricted to each sample's own library."""
-    # Map each value of the group's style column (ip or replicate) to a line style.
+    # Map each value of the group's style column (split_by or replicate) to a line style.
     linestyles = style_map(group, LINESTYLE_CYCLE)
     fig, ax = plt.subplots(figsize=(7, 5))  # one figure with one axes; size in inches
     # iterrows() yields (index, row Series) pairs; the index isn't needed (_).
@@ -447,30 +458,30 @@ def plot_rank_abundance(mat, lib_of_ref, group, colors):
         # .values -> numpy array; np.sort is ascending, [::-1] reverses to descending.
         vals = np.sort(own_library_counts(mat, lib_of_ref, srow).values)[::-1]
         vals = vals[vals > 0]  # drop undetected peptides (log axis)
-        # x = ranks 1..n, y = counts; colour by treatment, line style by ip/replicate.
-        ax.plot(np.arange(1, len(vals) + 1), vals, color=colors[srow["treatment"]],
+        # x = ranks 1..n, y = counts; colour by the colour column, line style by the style column.
+        ax.plot(np.arange(1, len(vals) + 1), vals, color=color_of(srow, colour),
                 linestyle=linestyles[srow[group["style_col"]]], linewidth=1.2)
     ax.set_xscale("log")  # log-log axes: counts span several orders of magnitude
     ax.set_yscale("log")
     ax.set_xlabel("Peptide rank")
     ax.set_ylabel("Read-pair count")
     ax.set_title("Rank-abundance (own-library peptides)" + group["title_suffix"])
-    line_legend(ax, group, colors, linestyles)
+    line_legend(ax, group, colour, linestyles)
     # bbox_inches="tight" grows the saved image so the outside legend isn't clipped.
-    fig.savefig(group["fig_dir"] / "rank_abundance.png", dpi=150, bbox_inches="tight")
+    fig.savefig(group["fig_dir"] / figure_name("rank_abundance.png", colour), dpi=150, bbox_inches="tight")
     plt.close(fig)  # free the figure's memory (many figures are made in a loop)
 
 
 # plot_lorenz: Lorenz curve per sample (library evenness), own-library peptides.
 #   In:  as plot_rank_abundance. Out: writes <group fig_dir>/lorenz_curves.png.
 #   The diagonal = perfect evenness; area between it and a curve is half the Gini.
-def plot_lorenz(mat, lib_of_ref, group, colors):
+def plot_lorenz(mat, lib_of_ref, group, colour):
     linestyles = style_map(group, LINESTYLE_CYCLE)  # style value -> line style
     fig, ax = plt.subplots(figsize=(6, 6))  # square, since both axes run 0..1
     for _, srow in group["samples"].iterrows():
         # Tuple-unpack the (x, y) arrays returned by lorenz_curve.
         frac_pop, frac_reads = lorenz_curve(own_library_counts(mat, lib_of_ref, srow).values)
-        ax.plot(frac_pop, frac_reads, color=colors[srow["treatment"]],
+        ax.plot(frac_pop, frac_reads, color=color_of(srow, colour),
                 linestyle=linestyles[srow[group["style_col"]]], linewidth=1.2)
     # Reference diagonal: "k--" is matplotlib shorthand for black (k) dashed (--).
     ax.plot([0, 1], [0, 1], "k--", linewidth=1)
@@ -479,20 +490,20 @@ def plot_lorenz(mat, lib_of_ref, group, colors):
     ax.set_xlabel("Cumulative fraction of peptides")
     ax.set_ylabel("Cumulative fraction of reads")
     ax.set_title("Lorenz curves (library evenness)" + group["title_suffix"])
-    line_legend(ax, group, colors, linestyles)
-    fig.savefig(group["fig_dir"] / "lorenz_curves.png", dpi=150, bbox_inches="tight")
+    line_legend(ax, group, colour, linestyles)
+    fig.savefig(group["fig_dir"] / figure_name("lorenz_curves.png", colour), dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
 # plot_batch_correlation: sample-vs-sample correlation heatmap, one per library.
-#   In:  mat, lib_of_ref, group, colors.
+#   In:  mat, lib_of_ref, group, colours (one colour scheme per colour_by column).
 #   Out: writes <group fig_dir>/batch_correlation_<library>.png for each library
 #        present in the group. Called once per figure group.
 # High correlation between replicates = reproducible IPs; low = noisy/batch effects.
-def plot_batch_correlation(mat, lib_of_ref, group, colors):
+def plot_batch_correlation(mat, lib_of_ref, group, colours):
     """Pearson correlation heatmap of log1p counts, per library, over the
     peptides passing the matrix filter within this group's samples, with
-    treatment colour strips along the top and left edges."""
+    one colour strip per colour_by column along the top and left edges."""
     # groupby yields (library name, sub-DataFrame of that library's samples);
     # sort=False keeps the libraries in order of first appearance.
     for library, sub_samples in group["samples"].groupby("library", sort=False):
@@ -500,7 +511,7 @@ def plot_batch_correlation(mat, lib_of_ref, group, colors):
         # (they are the same set, since the matrix is built from the metadata).
         own_refs = lib_of_ref[lib_of_ref == library].index.intersection(mat.index)
         tc_ids = sub_samples["tc_id"].tolist()
-        # List comprehension: one tick label per sample (ip-prefixed in the "all" group).
+        # List comprehension: one tick label per sample (split-prefixed in the "all" group).
         labels = [sample_label(srow, group) for _, srow in sub_samples.iterrows()]
         n = len(tc_ids)
         sub = mat.loc[own_refs, tc_ids]  # peptides x these samples
@@ -523,76 +534,101 @@ def plot_batch_correlation(mat, lib_of_ref, group, colors):
             for j in range(n):
                 ax.text(j, i, f"{corr.values[i, j]:.2f}", ha="center", va="center", color="white", fontsize=8)
 
-        # Attach thin extra axes to the heatmap's edges: colour strips on top and
-        # left (sharing the heatmap's x / y axis so cells line up exactly), and a
-        # colorbar on the right. size/pad are in inches.
+        # Attach thin extra axes to the heatmap's edges: one colour strip per
+        # colour column on top and left (sharing the heatmap's x / y axis so
+        # cells line up exactly), and a colorbar on the right. size/pad are in
+        # inches. Each new strip is added outside the previous one, so the
+        # columns are added last-first: the first colour_by column ends up
+        # outermost (top-most / left-most).
         divider = make_axes_locatable(ax)
-        ax_top = divider.append_axes("top", size=0.3, pad=0.05, sharex=ax)
-        ax_left = divider.append_axes("left", size=0.3, pad=0.05, sharey=ax)
+        tops, lefts = [], []
+        for _ in colours:
+            tops.insert(0, divider.append_axes("top", size=0.3, pad=0.05, sharex=ax))
+            lefts.insert(0, divider.append_axes("left", size=0.3, pad=0.05, sharey=ax))
         cax = divider.append_axes("right", size=0.3, pad=0.15)
-        # One RGBA colour per sample (by treatment) -> array of shape (n, 4).
-        strip = np.array([mcolors.to_rgba(colors[t]) for t in sub_samples["treatment"]])
-        # imshow of an RGBA image: np.newaxis adds a dimension, making the strip
-        # 1 x n x 4 (a row, for the top) or n x 1 x 4 (a column, for the left).
-        # aspect="auto" lets the cells stretch to fill the thin axes.
-        ax_top.imshow(strip[np.newaxis, :, :], aspect="auto")
-        ax_left.imshow(strip[:, np.newaxis, :], aspect="auto")
+        for colour, ax_top, ax_left in zip(colours, tops, lefts):
+            # One RGBA colour per sample -> array of shape (n, 4).
+            strip = np.array([mcolors.to_rgba(color_of(srow, colour)) for _, srow in sub_samples.iterrows()])
+            # imshow of an RGBA image: np.newaxis adds a dimension, making the strip
+            # 1 x n x 4 (a row, for the top) or n x 1 x 4 (a column, for the left).
+            # aspect="auto" lets the cells stretch to fill the thin axes.
+            ax_top.imshow(strip[np.newaxis, :, :], aspect="auto")
+            ax_left.imshow(strip[:, np.newaxis, :], aspect="auto")
+            if len(colours) > 1:
+                # Name each strip: right of the top strips, above the left ones.
+                ax_top.yaxis.set_label_position("right")
+                ax_top.set_ylabel(colour["column"], rotation=0, ha="left", va="center",
+                                  fontsize=HEATMAP_TICK_FONTSIZE * 0.75)
+                ax_left.xaxis.set_label_position("top")
+                ax_left.set_xlabel(colour["column"], rotation=90, ha="center", va="bottom",
+                                   fontsize=HEATMAP_TICK_FONTSIZE * 0.75)
 
         # Sample labels along the bottom of the heatmap, angled for readability
         # (ha="right" anchors each rotated label's end at its tick).
         ax.set_xticks(range(n))
         ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=HEATMAP_TICK_FONTSIZE)
         ax.set_yticks(range(n))
-        # Hide the heatmap's own y labels; they're drawn on the left strip instead,
-        # so they sit outside the strip rather than between strip and heatmap.
+        # Hide the heatmap's own y labels; they're drawn on the outermost left
+        # strip instead, so they sit outside the strips rather than between
+        # strip and heatmap.
         ax.tick_params(axis="y", left=False, labelleft=False)
-        # ax_left shares the y axis, so it already has the n tick positions.
-        ax_left.set_yticklabels(labels, fontsize=HEATMAP_TICK_FONTSIZE)
-        ax_left.set_xticks([])  # no ticks along the strips' short sides
-        ax_top.set_yticks([])
-        # The top strip shares the x axis; hide its bottom tick labels so the sample
-        # names appear only once (under the heatmap).
-        ax_top.tick_params(axis="x", bottom=False, labelbottom=False)
-        # Title goes on the top strip (the topmost axes), so it sits above everything.
+        # The left strips share the y axis, so they already have the n tick positions.
+        lefts[0].set_yticklabels(labels, fontsize=HEATMAP_TICK_FONTSIZE)
+        for ax_left in lefts[1:]:
+            ax_left.tick_params(axis="y", left=False, labelleft=False)
+        for ax_left in lefts:
+            ax_left.set_xticks([])  # no ticks along the strips' short sides
+        for ax_top in tops:
+            ax_top.set_yticks([])
+            # The top strips share the x axis; hide their bottom tick labels so the
+            # sample names appear only once (under the heatmap).
+            ax_top.tick_params(axis="x", bottom=False, labelbottom=False)
+        # Title goes on the top-most strip, so it sits above everything.
         # Two adjacent f-strings are joined automatically; \n starts a second line.
-        ax_top.set_title(f"{library} batch correlation{group['title_suffix']}\n"
-                         f"(log1p read-pair counts; {len(sub)} peptides with {GROUP_FILTER_DESCRIPTION})")
+        tops[0].set_title(f"{library} batch correlation{group['title_suffix']}\n"
+                          f"(log1p read-pair counts; {len(sub)} peptides with {GROUP_FILTER_DESCRIPTION})")
         fig.colorbar(im, cax=cax)  # colour scale drawn into the right-hand axes
-        # anchored to the colorbar (in its axes units) so it sits just past the colorbar's tick labels
-        cax.legend(handles=treatment_legend_handles(sub_samples, colors), loc="center left",
+        # One legend block per colour column (each with its "— column —" header),
+        # anchored to the colorbar (in its axes units) so it sits just past the
+        # colorbar's tick labels.
+        handles = [h for colour in colours for h in colour_legend_handles(sub_samples, colour)]
+        cax.legend(handles=handles, loc="center left",
                    bbox_to_anchor=(3.5, 0.5), borderaxespad=0, fontsize=HEATMAP_TICK_FONTSIZE)
         fig.savefig(group["fig_dir"] / f"batch_correlation_{library}.png", dpi=150, bbox_inches="tight")
         plt.close(fig)
 
 
 # plot_shannon: bar chart of normalised Shannon entropy per sample.
-#   In:  qc -- the qc_summary DataFrame built in main(); group; colors.
+#   In:  qc -- the qc_summary DataFrame built in main(); group; colour (a colour scheme).
 #   Out: writes <group fig_dir>/shannon_entropy.png. Called once per figure group.
 #   1.0 = reads spread perfectly evenly over the whole designed library.
-def plot_shannon(qc, group, colors):
+def plot_shannon(qc, group, colour):
     # Index the QC table by sample ID, then .loc with the group's tc_ids both
     # subsets it to this group and puts the rows in the group's plotting order.
     group_qc = qc.set_index("tc_id").loc[group["samples"]["tc_id"]]
     labels = [sample_label(srow, group) for _, srow in group["samples"].iterrows()]
     # Width scales with the number of bars.
     fig, ax = plt.subplots(figsize=(1.2 * len(labels) + 2, 4.5))
-    # Bars at x = 0..n-1; list comprehension gives each bar its treatment colour.
+    # Bars at x = 0..n-1; list comprehension gives each bar its sample's colour.
     ax.bar(range(len(labels)), group_qc["normalized_shannon_entropy"],
-           color=[colors[t] for t in group["samples"]["treatment"]], edgecolor="black", linewidth=0.5)
+           color=[color_of(srow, colour) for _, srow in group["samples"].iterrows()], edgecolor="black",
+           linewidth=0.5)
     ax.set_xticks(range(len(labels)))
     ax.set_xticklabels(labels, rotation=XTICK_ROTATION, ha="center")
     ax.set_ylim(0, 1.05)  # the normalised score is 0..1; small headroom above
     ax.set_ylabel("Normalized Shannon entropy\n(H / log2(designed library size))")
     ax.set_title("Library diversity: how evenly are reads spread across peptides?" + group["title_suffix"])
-    legend_outside(ax, treatment_legend_handles(group["samples"], colors), fontsize=8)
-    fig.savefig(group["fig_dir"] / "shannon_entropy.png", dpi=150, bbox_inches="tight")
+    legend_outside(ax, colour_legend_handles(group["samples"], colour), fontsize=8)
+    fig.savefig(group["fig_dir"] / figure_name("shannon_entropy.png", colour), dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
 # write_pca_scores: save PCA coordinates for one figure group.
 #   In:  scores, explained_var (from compute_pca), group, n_pcs (max PCs to write).
-#   Out: writes <group fig_dir>/pca_scores.csv with sample info + PC columns
-#        named like "PC1 (34.2%)". Called by main() after a successful PCA.
+#   Out: writes <group fig_dir>/pca_scores.csv with sample info (tc_id, the
+#        split_by and colour_by columns, replicate) + PC columns named like
+#        "PC1 (34.2%)". Called by main() after a successful PCA, for the
+#        first colour column only (the scores do not depend on colour).
 def write_pca_scores(scores, explained_var, group, n_pcs=5):
     """Per-sample PC scores (first n_pcs) for this group, with each PC's
     variance explained in the column name."""
@@ -601,7 +637,7 @@ def write_pca_scores(scores, explained_var, group, n_pcs=5):
     n_pcs = min(n_pcs, scores.shape[1])
     # Double brackets select a list of columns -> DataFrame; .copy() so adding
     # columns below doesn't modify (or warn about) the original sample table.
-    out = samples[["tc_id", "ip", "treatment", "replicate"]].copy()
+    out = samples[["tc_id"] + table_columns() + ["replicate"]].copy()
     for k in range(n_pcs):
         # Format spec ".1%" multiplies by 100 and adds a % sign, 1 decimal place.
         # scores[:, k] = column k (all samples' scores on PC k+1); rows match samples' order.
@@ -610,10 +646,11 @@ def write_pca_scores(scores, explained_var, group, n_pcs=5):
 
 
 # plot_pca: scatter of PC1 vs PC2 for one figure group.
-#   In:  scores, explained_var, n_eligible (from compute_pca), group, colors.
-#   Out: writes <group fig_dir>/pca_samples.png. Colour = treatment,
-#        marker shape = ip (all-samples figure) or replicate (per-IP figures).
-def plot_pca(scores, explained_var, n_eligible, group, colors):
+#   In:  scores, explained_var, n_eligible (from compute_pca), group, colour.
+#   Out: writes <group fig_dir>/pca_samples.png. Colour = the colour column,
+#        marker shape = the group's style column (split_by in the all-samples
+#        figure, replicate in the per-split ones, unless style_by is set).
+def plot_pca(scores, explained_var, n_eligible, group, colour):
     """PCA computed on this group's samples only (see compute_pca)."""
     samples = group["samples"]
     markers = style_map(group, MARKER_CYCLE)  # style value -> marker shape
@@ -624,23 +661,23 @@ def plot_pca(scores, explained_var, n_eligible, group, colors):
         # positions (row numbers) of samples whose style column equals this value.
         sel = np.where(samples[group["style_col"]].values == value)[0]
         # scores[sel, 0] / scores[sel, 1] = those samples' PC1 / PC2. Per-point colours
-        # come from a list comprehension; .iloc looks the treatment up by position,
+        # come from a list comprehension; .iloc looks the sample up by position,
         # which matches the row order of scores.
-        ax.scatter(scores[sel, 0], scores[sel, 1], c=[colors[samples["treatment"].iloc[i]] for i in sel],
+        ax.scatter(scores[sel, 0], scores[sel, 1], c=[color_of(samples.iloc[i], colour) for i in sel],
                    marker=marker, s=70, edgecolor="black", linewidth=0.5)
     ax.set_xlabel(f"PC1 ({explained_var[0]:.1%} variance)")
     # Conditional expression: only show PC2's % if a second PC exists.
     ax.set_ylabel(f"PC2 ({explained_var[1]:.1%} variance)" if len(explained_var) > 1 else "PC2")
-    which = "all samples" if group["name"] == "all" else f"{group['name']} samples only"
+    which = "all samples" if group["name"] == "all" else f"{group['value']} samples only"
     # Three-line title; min(...) because fewer than N peptides may be eligible.
     ax.set_title(f"PCA of samples{group['title_suffix']}\n(computed on {which}: log10(CPM + 1), top "
                  f"{min(PCA_N_TOP_VARIABLE_PEPTIDES, n_eligible)} most variable of {n_eligible} peptides\n"
                  f"with {GROUP_FILTER_DESCRIPTION})",
                  fontsize=10)
     # kind="marker" makes legend entries dots/shapes rather than lines.
-    legend_outside(ax, treatment_legend_handles(group["samples"], colors, kind="marker")
+    legend_outside(ax, colour_legend_handles(group["samples"], colour, kind="marker")
                    + style_legend_handles(group, markers, kind="marker"), fontsize=8)
-    fig.savefig(group["fig_dir"] / "pca_samples.png", dpi=150, bbox_inches="tight")
+    fig.savefig(group["fig_dir"] / figure_name("pca_samples.png", colour), dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -651,9 +688,8 @@ def plot_pca(scores, explained_var, n_eligible, group, colors):
 # main_count_matrix: 1. build + save the raw count matrix; 2. apply/save the
 # all-sample matrix filter.
 def main_count_matrix(args):
-    # Merged samples.tsv + samples_meta.csv, sorted ip -> treatment -> sheet
-    # order, plus the treatment -> colour dict.
-    samples, colors = load_samples(args.samples, args.samples_meta)
+    # samples.tsv merged with the sample metadata, in plotting order.
+    samples = load_samples(args.sample_table)
     # dtype=str reads every column as text (stops pandas guessing types).
     meta = pd.read_csv(args.metadata, dtype=str)
     meta["ref_id"] = meta["ref_id"].astype(str)  # already str via dtype=str; harmless safeguard
@@ -681,7 +717,7 @@ def main_count_matrix(args):
 
 # main_qc_summary: 3. compute per-sample QC -> qc_summary.csv.
 def main_qc_summary(args):
-    samples, colors = load_samples(args.samples, args.samples_meta)
+    samples = load_samples(args.sample_table)
     meta = pd.read_csv(args.metadata, dtype=str)
     meta["ref_id"] = meta["ref_id"].astype(str)  # already str via dtype=str; harmless safeguard
     # The raw matrix written by count-matrix; first column (ref_id) -> row index.
@@ -709,8 +745,9 @@ def main_qc_summary(args):
         qc_rows.append({
             "tc_id": tc_id,
             "library": library,
-            "ip": srow["ip"],
-            "treatment": srow["treatment"],
+            # The split_by and colour_by columns ({**dict} unpacks a dict's
+            # entries into this one, in order).
+            **{col: srow[col] for col in table_columns()},
             "raw_read_pairs": stats["raw_read_pairs"],
             "trim_rate": stats["trim_rate"],
             "concordant_map_rate": stats["concordant_map_rate"],
@@ -745,35 +782,36 @@ def main_qc_summary(args):
     print(qc.to_string(index=False), file=sys.stderr)  # full table to the job log
 
 
-# main_core_figures: 4. draw every core figure for one figure group (+ PCA if
-# the group's samples share one library). The old main() looped over all groups here;
-# Nextflow now runs this once per group (--group).
+# main_core_figures: 4. draw every core figure for one figure group and one
+# colour column (+ PCA if the group's samples share one library). The old
+# main() looped over all groups here; Nextflow now runs this once per group
+# (--group) and colour_by column (--colour-index).
 def main_core_figures(args):
-    samples, colors = load_samples(args.samples, args.samples_meta)
+    samples = load_samples(args.sample_table)
+    colour = colour_scheme(args.colour_index)  # colour column, level -> colour, file-name suffix
     meta = pd.read_csv(args.metadata, dtype=str)
     meta["ref_id"] = meta["ref_id"].astype(str)  # already str via dtype=str; harmless safeguard
     mat = pd.read_csv(args.count_matrix, index_col=0)
     qc = pd.read_csv(args.qc_summary)  # written by qc-summary
     lib_of_ref = meta.set_index("ref_id")["library"]
 
-    # List of group dicts (name, samples, fig_dir, title_suffix, style_col);
-    # also creates the per-IP figure folders. Only --group is drawn.
+    # List of group dicts (name, value, samples, fig_dir, title_suffix,
+    # style_col); also creates the per-split figure folders. Only --group is drawn.
     groups = [select_group(figure_groups(samples, FIG_DIR), args.group)]
 
     for group in groups:
         # PCA only makes sense when the group's samples share one library
         # (peptide sets differ between libraries), so it is skipped for a
         # group spanning several. In a mixed run, single-library groups
-        # (e.g. one ip per library) still get one.
+        # (e.g. one split value per library) still get one.
         libraries = group["samples"]["library"].unique()  # numpy array of distinct library names
         pca_written = len(libraries) == 1
         if not pca_written:
             print(f"Skipping PCA{group['title_suffix']}: samples span several libraries "
                   f"({', '.join(libraries)}).", file=sys.stderr)
-        plot_rank_abundance(mat, lib_of_ref, group, colors)
-        plot_lorenz(mat, lib_of_ref, group, colors)
-        plot_batch_correlation(mat, lib_of_ref, group, colors)
-        plot_shannon(qc, group, colors)
+        plot_rank_abundance(mat, lib_of_ref, group, colour)
+        plot_lorenz(mat, lib_of_ref, group, colour)
+        plot_shannon(qc, group, colour)
         if pca_written:
             # Peptides of the single library present (libraries[0]).
             own_refs = lib_of_ref[lib_of_ref == libraries[0]].index.intersection(mat.index)
@@ -782,10 +820,24 @@ def main_core_figures(args):
                 print(f"Skipping PCA{group['title_suffix']}: too few samples or peptides.", file=sys.stderr)
             else:
                 scores, explained_var, n_eligible = pca  # unpack the 3-tuple
-                plot_pca(scores, explained_var, n_eligible, group, colors)
-                write_pca_scores(scores, explained_var, group)
+                plot_pca(scores, explained_var, n_eligible, group, colour)
+                # The scores are the same for every colour column: write them once.
+                if args.colour_index == 0:
+                    write_pca_scores(scores, explained_var, group)
                 print(f"PCA{group['title_suffix']}: {n_eligible} eligible peptides, PC1 {explained_var[0]:.1%}, "
                       f"PC2 {explained_var[1]:.1%}", file=sys.stderr)
+
+
+# main_batch_correlation: the per-library correlation heatmaps for one figure
+# group (--group), with one colour strip per colour_by column. (Was part of
+# core-figures; split out so it is drawn once, not once per colour column.)
+def main_batch_correlation(args):
+    samples = load_samples(args.sample_table)
+    meta = pd.read_csv(args.metadata, dtype=str)
+    mat = pd.read_csv(args.count_matrix, index_col=0)
+    lib_of_ref = meta.set_index("ref_id")["library"]
+    group = select_group(figure_groups(samples, FIG_DIR), args.group)
+    plot_batch_correlation(mat, lib_of_ref, group, colour_schemes())
 
 
 # Run main() only when executed as a script, not when imported as a module.
@@ -794,4 +846,5 @@ if __name__ == "__main__":
     configure(args)
     {"count-matrix": main_count_matrix,
      "qc-summary": main_qc_summary,
-     "core-figures": main_core_figures}[args.command](args)
+     "core-figures": main_core_figures,
+     "batch-correlation": main_batch_correlation}[args.command](args)

@@ -23,7 +23,12 @@ sbatch --output=<outdir>/logs/%x-%j.out \
 
 - `<outdir>` is the pipeline's `--outdir`. The step reads
   `results/count_matrix.csv` and `reference/combined_metadata.csv` from it.
-- The two sample sheets are the ones the pipeline ran with.
+- The two sample sheets are the ones the pipeline ran with. This step
+  still expects the original metadata layout: `sample`, `ip` and
+  `treatment` columns (one IP experiment per `ip`, with `Phage & beads`
+  mock-IP samples). The pipeline itself takes any columns (see
+  [usage.md](usage.md#1-sample-sheets)), so a metadata sheet with other
+  columns needs those three added for this step.
 - Results go to `<outdir>/results/differential_vs_beads/`. The folder name
   is `output_dir` in `reference/de_params.json`.
 - The job takes 8 CPUs, 32 GB and up to 4 h. It runs in the shared

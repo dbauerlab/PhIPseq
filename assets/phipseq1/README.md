@@ -7,7 +7,7 @@ first run through the Nextflow pipeline, and its validation dataset.
 |---|---|
 | `samples.tsv` | sample sheet: `tc_id`, `library`, `sample_prefix` |
 | `samples_meta.csv` | sample metadata: `sample`, `ip`, `treatment` |
-| `params.yaml` | the run's params file (FASTQ folder, sheets, protected baseline) |
+| `params.yaml` | the run's params file (FASTQ folder, sheets, figure roles `colour_by: treatment` and `split_by: ip`, protected baseline) |
 
 ## Running it
 

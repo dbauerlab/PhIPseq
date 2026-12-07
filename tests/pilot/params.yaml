@@ -7,6 +7,8 @@
 samples:      /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/PhIPseq/tests/pilot/samples.tsv
 samples_meta: /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/PhIPseq/tests/pilot/samples_meta.csv
 fastq_dir:    /nemo/stp/babs/inputs/sequencing/data/bauerd/tiphaine.cayol/PM26049/primary_data/20260810_LH00442_0282_A23G2Y5LT3/fastq
+colour_by:    treatment
+split_by:     ip
 protect_dirs:
   - /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq_pilot
   - /nemo/stp/babs/working/bootj/projects/bauerd/tiphaine.cayol/phipseq1

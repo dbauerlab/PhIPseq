@@ -6,8 +6,7 @@
 //
 // See docs/usage.md for parameters and outputs.
 
-import groovy.json.JsonOutput
-
+include { buildSamplePlan   } from './subworkflows/local/sample_metadata'
 include { PREPARE_REFERENCE } from './subworkflows/local/prepare_reference'
 include { PROCESS_SAMPLES   } from './subworkflows/local/process_samples'
 include { LIBRARY_QC        } from './subworkflows/local/library_qc'
@@ -15,7 +14,8 @@ include { LIBRARY_QC        } from './subworkflows/local/library_qc'
 // Check params and both sample sheets before anything is submitted. Applies
 // the same rules the bin/ tools enforce (so failures surface at start-up,
 // not after alignment) plus pipeline-level ones.
-// Returns [sample sheet rows, figure groups].
+// Returns [sample sheet rows, sample plan (see buildSamplePlan in
+// subworkflows/local/sample_metadata.nf)].
 def validateInputs() {
     def errors = []
     def required = ['samples', 'samples_meta', 'fastq_dir', 'outdir']
@@ -44,15 +44,11 @@ def validateInputs() {
         errors << "${it.tc_id}: library '${it.library}' has no adapters (known: ${params.adapters.keySet().join(', ')})"
     }
 
-    // Sample metadata: sample, ip, treatment. Every sheet sample needs an ip
-    // and a treatment; a blank treatment anywhere breaks the colour mapping.
-    def meta_rows = file(params.samples_meta, checkIfExists: true).splitCsv(header: true)
-    def meta_by_id = meta_rows.collectEntries { [(it.sample): it] }
-    rows.each { r ->
-        def m = meta_by_id[r.tc_id]
-        if (!m || !m.ip || !m.treatment) errors << "${r.tc_id}: no ip/treatment in ${params.samples_meta}"
-    }
-    meta_rows.findAll { !it.treatment }.each { errors << "blank treatment in ${params.samples_meta} for ${it.sample}" }
+    if (errors) error("Invalid inputs:\n  " + errors.join('\n  '))
+
+    // Sample metadata (any columns) and the plot roles: cleaned, checked and
+    // written as the sample table + plot config the figure tools read.
+    def plan = buildSamplePlan(rows, rows[0].keySet() as List, errors)
     if (errors) error("Invalid inputs:\n  " + errors.join('\n  '))
 
     // FASTQ lane files for every sample, checked now rather than when the
@@ -70,10 +66,7 @@ def validateInputs() {
     }
     if (errors) error("Invalid inputs:\n  " + errors.join('\n  '))
 
-    // Figure groups: all samples, then each ip present (sorted, as Python's
-    // groupby(sort=True) in phipseq_samples.figure_groups orders them).
-    def groups = ['all'] + rows.collect { meta_by_id[it.tc_id].ip }.unique().sort()
-    return [rows, groups]
+    return [rows, plan]
 }
 
 // A sample's FASTQ files for one mate, one per lane, in lane order. With
@@ -94,22 +87,10 @@ def laneOf(f, prefix) {
     f.name.substring(prefix.length() + 1).tokenize('_')[0]
 }
 
-// The treatment colour overrides as a JSON file for the bin/ tools ({} when
-// there are none). Named by content, so a rerun reuses the same file and
-// -resume is unaffected.
-def treatmentColorsFile() {
-    def json = JsonOutput.toJson(params.treatment_colors ?: [:])
-    def f = file("${workflow.workDir}/inputs/treatment_colors_${json.md5()}.json")
-    if (!f.exists()) {
-        f.parent.mkdirs()
-        f.text = json
-    }
-    return f
-}
-
 workflow {
-    def (rows, groups) = validateInputs()
-    log.info "PhIP-seq QC: ${rows.size()} samples, figure groups ${groups.join(', ')}, outdir ${params.outdir}"
+    def (rows, plan) = validateInputs()
+    log.info "PhIP-seq QC: ${rows.size()} samples, figure groups ${plan.groups.join(', ')}, outdir ${params.outdir}"
+    log.info "  figures: ${plan.summary}"
 
     rows.groupBy { it.lanes.join('+') }.each { lanes, rs ->
         log.info "  lanes ${lanes}: ${rs.size()} sample(s) (${rs*.tc_id.join(', ')})"
@@ -125,9 +106,9 @@ workflow {
         PROCESS_SAMPLES.out.cutadapt_log,
         PROCESS_SAMPLES.out.bowtie2_log,
         PREPARE_REFERENCE.out.metadata,
-        file(params.samples),
-        file(params.samples_meta),
-        treatmentColorsFile(),
-        groups,
+        plan.table,
+        plan.config,
+        plan.groups,
+        plan.colours,
     )
 }

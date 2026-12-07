@@ -21,7 +21,7 @@ output; see [docs/differential_enrichment.md](docs/differential_enrichment.md).
 ```bash
 export PHIPSEQ_REPO_DIR=/path/to/PhIPseq
 cp $PHIPSEQ_REPO_DIR/assets/params_template.yaml /path/to/project/params.yaml
-# fill in params.yaml; write samples.tsv and samples_meta.csv
+# fill in params.yaml (incl. colour_by); write samples.tsv and samples_meta.csv
 cd /path/to/project
 sbatch $PHIPSEQ_REPO_DIR/run_nextflow.sbatch -profile crick -params-file params.yaml
 ```
@@ -30,10 +30,14 @@ sbatch $PHIPSEQ_REPO_DIR/run_nextflow.sbatch -profile crick -params-file params.
   every run.
 - The params file holds the run's data: sample sheets, FASTQ folder and
   output folder. Keep it with the project, not in this repo.
+- The sample metadata can have any columns. The params file says which
+  ones the figures use: `colour_by` (required, one or more columns),
+  `split_by` (separate figure sets per value) and `group_by` (sample
+  order).
 - Add `-resume` to re-run after a failure or a change.
 
 [docs/usage.md](docs/usage.md) is the step-by-step guide, including the
-sample sheet format and FASTQ naming.
+sample sheet format, the figure roles and FASTQ naming.
 
 ## Documentation
 
@@ -45,6 +49,7 @@ sample sheet format and FASTQ naming.
 | [assets/phipseq1/](assets/phipseq1/README.md) | the PhIP_Seq1 run: inputs, notes and results |
 | [tests/README.md](tests/README.md) | equivalence tests against the old pipeline |
 | [nextflow_plan.md](nextflow_plan.md) | how the old scripts were converted to Nextflow, and how that was validated |
+| [metadata_plan.md](metadata_plan.md) | generic sample metadata and configurable figure roles: design and validation |
 
 ## Validation
 
@@ -140,6 +145,10 @@ header saying what the step does.
    `singularity` profile. That would end the dependence on NEMO's modules
    and a personal conda env, and would let the pipeline run outside the
    Crick.
+3. **Continuous colour.** `colour_by` treats every column as categories.
+   A numeric column (e.g. a concentration) could instead get a gradient
+   (viridis) with a colour bar and grey for `NA`; see
+   [metadata_plan.md](metadata_plan.md).
 
 Rerun the small test (and the pilot, for changes that affect CoV or mixed
 runs) after either change. See [tests/README.md](tests/README.md).
