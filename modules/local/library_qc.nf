@@ -245,6 +245,31 @@ process TOP_VARIABLE_HEATMAP {
            "--heatmap-tick-fontsize ${params.heatmap_tick_fontsize}", "${group}.log")
 }
 
+process TOP_DETECTED_HEATMAPS {
+    label 'python'
+    tag "${group}"
+    publishDir "${params.outdir}/results", mode: 'copy', pattern: 'figures/**'
+    publishDir "${params.outdir}/logs/top_detected_heatmaps", mode: 'copy', pattern: '*.log'
+
+    input:
+    each group
+    path matrix
+    path metadata
+    path sample_table, stageAs: 'sample_table.csv'
+    path plot_config, stageAs: 'plot_config.json'
+
+    output:
+    // optional: a group with no control samples (or no treatments) draws nothing.
+    path 'figures/**', type: 'file', emit: figures, optional: true
+    path "${group}.log", emit: log
+
+    script:
+    logged("top_peptides.py detected ${sampleArgs(sample_table, plot_config, metadata)} " +
+           "--count-matrix ${matrix} --group '${group}' " +
+           "--top-detected-n-peptides ${params.top_detected_n_peptides} " +
+           "--heatmap-tick-fontsize ${params.heatmap_tick_fontsize}", "${group}.log")
+}
+
 process TOP_ABUNDANT_TABLES {
     label 'python'
     publishDir "${params.outdir}/results", mode: 'copy', pattern: '*.csv'

@@ -302,6 +302,9 @@ def buildSamplePlan(rows, sample_cols, errors) {
     }
     if (errors) return null
 
+    def top_detected = topDetectedPlan(table, colour, levels, sample_cols, meta_cols, sourceValues, errors)
+    if (errors) return null
+
     // --- Write the two files ------------------------------------------------
     def columns = sample_cols + meta_cols + ['replicate']
     def csv = ([columns] + table.collect { t -> columns.collect { t[it] } })
@@ -318,13 +321,90 @@ def buildSamplePlan(rows, sample_cols, errors) {
         // used to be: split_by, then each colour_by column.
         table_columns: (([split_col] + colour - [null]).unique() - ['tc_id', 'library']),
     ]
+    // Only when the step is on, so the config (and every task that reads
+    // it) is unchanged for runs without it.
+    if (top_detected) config.top_detected = top_detected
     def summary = "colour by ${colour.join(', ')}" + (split_col ? "; split by ${split_col}" : '') +
                   "; order by ${group.join(', ')}" + (style_col ? "; style by ${style_col}" : '')
+    def td_summary = top_detected ?
+        "${top_detected.column}: ${top_detected.treatments.size()} treatment(s) vs " +
+        "${top_detected.control.join(' + ')}; ${table.size() - top_detected.samples.size()} sample(s) excluded" : null
     return [
-        table  : contentFile('sample_table', 'csv', csv),
-        config : contentFile('plot_config', 'json', JsonOutput.prettyPrint(JsonOutput.toJson(config)) + '\n'),
-        groups : groups*.name,
-        colours: colours,
-        summary: summary,
+        table       : contentFile('sample_table', 'csv', csv),
+        config      : contentFile('plot_config', 'json', JsonOutput.prettyPrint(JsonOutput.toJson(config)) + '\n'),
+        groups      : groups*.name,
+        colours     : colours,
+        summary     : summary,
+        top_detected: td_summary,
     ]
+}
+
+// The top-detected heatmaps (top_peptides.py detected): which column holds
+// the treatments, which of its levels are the control, which samples take
+// part and which treatments get a heatmap. Returns null when
+// --top_detected_control is unset (the step is off).
+//   table:       merged sample rows, in plotting order
+//   colour:      the colour_by columns
+//   levels:      each role column's level order
+//   sample_cols, meta_cols: the two sheets' columns
+//   sourceValues: closure giving a column's values across its whole sheet
+//   errors:      list that problems are added to
+// Returns a map: column, control (levels), samples (tc_ids kept after
+// --top_detected_exclude_samples, in plotting order) and treatments (one
+// [value, name] map per non-control level with kept samples; name is the
+// file-name-safe form of the value).
+def topDetectedPlan(table, colour, levels, sample_cols, meta_cols, sourceValues, errors) {
+    def control = roleList(params.top_detected_control)
+    if (!control) return null
+
+    def by = roleList(params.top_detected_by)
+    if (by.size() > 1) { errors << "--top_detected_by takes one column, got ${by.join(', ')}"; return null }
+    def col = by ? by[0] : colour[0]
+    if (!(col in colour)) {
+        errors << "--top_detected_by ${col}: must be one of the colour_by columns (${colour.join(', ')})"
+        return null
+    }
+    control.findAll { !(it in levels[col]) }.each {
+        errors << "--top_detected_control: no value '${it}' in column ${col} (values: ${levels[col].join(', ')})"
+    }
+    if (naLevel() in control) errors << "--top_detected_control: the ${naLevel()} level cannot be the control"
+
+    // Samples to leave out: {column: [values]}; a sample is dropped when any
+    // listed column holds one of its listed values. Values are compared
+    // cleaned (trimmed, blanks -> NA), as they are in the table.
+    def exclude = [:]
+    def ex = params.top_detected_exclude_samples ?: [:]
+    if (!(ex instanceof Map)) {
+        errors << "--top_detected_exclude_samples must map columns to values, e.g. {include: [N]}"
+        return null
+    }
+    ex.each { c, vals ->
+        def name = c.toString().trim()
+        if (!(name in sample_cols + meta_cols)) {
+            errors << "--top_detected_exclude_samples: no column '${name}' in ${params.samples_meta} or ${params.samples}"
+            return
+        }
+        def values = (vals instanceof Collection ? vals : [vals]).collect { cleanValue(it) }
+        def present = sourceValues(name).collect { cleanValue(it) }
+        values.findAll { !(it in present) }.each { log.warn "top_detected_exclude_samples ${name}: no value '${it}' in the sheet" }
+        exclude[name] = values
+    }
+    if (errors) return null
+
+    def kept = table.findAll { t -> !exclude.any { c, vals -> cleanValue(t[c]) in vals } }
+    if (!kept.any { it[col] in control })
+        errors << "--top_detected_control ${control.join(', ')}: no ${col} sample of the run is left after " +
+                  "--top_detected_exclude_samples"
+
+    // Every other level that still has samples, in level order; NA is left out.
+    def kept_levels = kept*.get(col).unique()
+    def treatments = levels[col].findAll { it in kept_levels && !(it in control) && it != naLevel() }
+                                .collect { [value: it, name: safeName(it)] }
+    treatments.groupBy { it.name }.findAll { k, v -> v.size() > 1 }.each { k, v ->
+        errors << "--top_detected_by ${col}: values ${v*.value.collect { "'${it}'" }.join(', ')} " +
+                  "all become file name top_detected_${k}.png"
+    }
+    if (!treatments) log.warn "top_detected_control: no ${col} value other than the control has samples; no heatmaps drawn"
+    if (errors) return null
+    return [column: col, control: control, samples: kept*.tc_id, treatments: treatments]
 }
