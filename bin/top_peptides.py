@@ -14,7 +14,7 @@
      split_by and colour_by values (columns / header) of each sample.
   3. top_detected/top_detected_<treatment>.png -- optional (on when the
      pipeline's top_detected_control is set): for each treatment, the N
-     peptides with the highest mean CPM over its replicates, rows in rank
+     peptides with the highest median CPM over its replicates, rows in rank
      order, its samples next to the control samples of the same figure
      group and library. top_detected/top_detected_peptides.csv holds the
      values behind them (one row per peptide x sample). Drawn per figure
@@ -423,22 +423,24 @@ def main_heatmap(args):
 #        control = sample-table rows of one treatment and of the control,
 #        all from one library.
 #   Out: cpm = own-library peptides x (treatment then control samples) CPM;
-#        top = the N_TOP_DETECTED peptides with the highest mean CPM over
+#        top = the N_TOP_DETECTED peptides with the highest median CPM over
 #        the treatment samples (ties broken by ref_id; peptides the
-#        treatment never saw are left out), as a Series ref_id -> mean CPM,
+#        treatment's median is 0 are left out), as a Series ref_id -> median CPM,
 #        highest first.
 #   Called by main_detected().
 # ---------------------------------------------------------------------------
 def top_detected(mat_raw, lib_of_ref, treat, control):
     samples = pd.concat([treat, control])
     cpm = cpm_matrix(mat_raw, mat_raw, lib_of_ref, samples)
-    mean = cpm[treat["tc_id"]].mean(axis=1)
-    mean = mean[mean > 0]
-    # Sort by mean (high first), then ref_id, so equal means keep a fixed order.
+    # Median, not mean, so one replicate with a very high count cannot put a
+    # peptide at the top on its own.
+    median = cpm[treat["tc_id"]].median(axis=1)
+    median = median[median > 0]
+    # Sort by median (high first), then ref_id, so equal medians keep a fixed order.
     # (Plain lists: the index is named ref_id, which a column may not share.)
-    order = pd.DataFrame({"mean": mean.to_numpy(), "ref": list(mean.index)}).sort_values(
-        ["mean", "ref"], ascending=[False, True])
-    return cpm, mean.loc[order["ref"].head(N_TOP_DETECTED)]
+    order = pd.DataFrame({"median": median.to_numpy(), "ref": list(median.index)}).sort_values(
+        ["median", "ref"], ascending=[False, True])
+    return cpm, median.loc[order["ref"].head(N_TOP_DETECTED)]
 
 
 # ---------------------------------------------------------------------------
@@ -448,9 +450,9 @@ def top_detected(mat_raw, lib_of_ref, treat, control):
 #   Called by main_detected().
 # ---------------------------------------------------------------------------
 def top_detected_rows(treatment, library, cpm, top, mat_raw, meta, treat, control):
-    mean_control = cpm.loc[top.index, control["tc_id"]].mean(axis=1)
+    median_control = cpm.loc[top.index, control["tc_id"]].median(axis=1)
     rows = []
-    for rank, (ref_id, mean_treat) in enumerate(top.items(), start=1):
+    for rank, (ref_id, median_treat) in enumerate(top.items(), start=1):
         ann = meta.loc[ref_id]
         for role, block in (("treatment", treat), ("control", control)):
             for tc_id in block["tc_id"]:
@@ -460,8 +462,8 @@ def top_detected_rows(treatment, library, cpm, top, mat_raw, meta, treat, contro
                     "rank": rank,
                     "ref_id": ref_id,
                     "peptide_label": peptide_label(ann),
-                    "mean_cpm_treatment": mean_treat,
-                    "mean_cpm_control": mean_control[ref_id],
+                    "median_cpm_treatment": median_treat,
+                    "median_cpm_control": median_control[ref_id],
                     "tc_id": tc_id,
                     "role": role,
                     "read_pairs": int(mat_raw.at[ref_id, tc_id]),
@@ -535,7 +537,7 @@ def main_detected(args):
             values = np.log10(cpm.loc[top.index, cols["tc_id"]] + 1)
             lib_note = f", {library}" if len(libraries) > 1 else ""
             title = (f"Top {len(top)} detected peptides: {t['value']} vs {control_name}{group['title_suffix']}\n"
-                     f"(ranked by mean CPM over {len(treat)} {t['value']} sample(s){lib_note}; "
+                     f"(ranked by median CPM over {len(treat)} {t['value']} sample(s){lib_note}; "
                      f"rows in rank order; {control_name} on the right)")
             draw_peptide_heatmap(values, meta, {**group, "samples": cols}, colours, title,
                                  out_dir / f"top_detected_{t['name']}{suffix}.png",

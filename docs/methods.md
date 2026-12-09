@@ -370,9 +370,11 @@ checked.
   - A group with no control samples draws nothing and logs why; so does a
     treatment with no samples in the group.
 - **Ranking:**
-  - Peptides of the library are ranked by mean CPM over the treatment's
+  - Peptides of the library are ranked by median CPM over the treatment's
     samples, then by `ref_id` for ties.
-  - The top N (`top_detected_n_peptides`, 25) with a non-zero mean are
+  - The median, not the mean, so that one replicate with a very high
+    count cannot put a peptide at the top on its own.
+  - The top N (`top_detected_n_peptides`, 25) with a non-zero median are
     kept.
   - CPM is computed as above, against the sample's raw own-library total.
   - No low-count filter is applied.
@@ -388,5 +390,5 @@ checked.
 - **`top_detected/top_detected_peptides.csv`:** the values behind the
   group's heatmaps, one row per treatment × rank × sample. Columns:
   `treatment`, `library`, `rank`, `ref_id`, `peptide_label`,
-  `mean_cpm_treatment`, `mean_cpm_control`, `tc_id`, `role`
+  `median_cpm_treatment`, `median_cpm_control`, `tc_id`, `role`
   (`treatment`/`control`), `read_pairs`, `cpm`, and then the annotation.

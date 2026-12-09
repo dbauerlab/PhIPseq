@@ -1,6 +1,6 @@
 # Plan: per-treatment "top detected peptides" heatmap
 
-For each treatment, a heatmap of the 25 peptides with the highest mean CPM
+For each treatment, a heatmap of the 25 peptides with the highest median CPM
 over that treatment's replicates, with the control samples shown alongside.
 Drawn for all samples and for each split_by group, as the other figures are.
 
@@ -14,7 +14,7 @@ Drawn for all samples and for each split_by group, as the other figures are.
    alike. The pipeline has no general include filter, so this is a
    step-specific sample filter param (below).
 3. **Measure:** CPM.
-   - Rank by mean CPM over the treatment's replicates.
+   - Rank by median CPM over the treatment's replicates.
    - Colour cells by log10(CPM + 1), like the top-variable heatmap.
    - Each CPM is computed against the sample's full own-library raw total
      (`cpm_matrix()`). The CSV also carries read-pair counts.
@@ -106,7 +106,7 @@ samples in `top_detected.samples`. Then, for each treatment in config order:
    - A library with no control samples gets a skip message.
 4. Compute CPM with `cpm_matrix(mat_raw, mat_raw, lib_of_ref, samples)` over
    the treatment and control samples.
-5. Rank own-library peptides by mean CPM over the treatment replicates.
+5. Rank own-library peptides by median CPM over the treatment replicates.
    - Highest first; break ties by `ref_id`.
    - Keep the top N.
    - No low-count filter: the top 25 are well above it.
@@ -121,13 +121,13 @@ samples in `top_detected.samples`. Then, for each treatment in config order:
    - The colour strips (control columns get the control's colour) and the
      legend come for free.
    - Title: `Top 25 detected peptides: <treatment> vs <control><title_suffix>`
-   - Subtitle: `ranked by mean CPM over n replicates; rows in rank order`.
+   - Subtitle: `ranked by median CPM over n replicates; rows in rank order`.
 8. Write `<group fig_dir>/top_detected/top_detected_<name>.png`.
 
 **Table.** Also write `<group fig_dir>/top_detected/top_detected_peptides.csv`
 in long format, with these columns:
 - treatment, library, rank, ref_id, peptide_label;
-- mean_cpm_treatment, mean_cpm_control;
+- median_cpm_treatment, median_cpm_control;
 - per-sample read-pair count and CPM;
 - annotation.
 
@@ -169,7 +169,7 @@ It checks the plots, and it is where the raw counts live.
 
 ### 5. Docs and configs
 
-- **`docs/methods.md`:** the top_peptides.py section — ranking by mean CPM,
+- **`docs/methods.md`:** the top_peptides.py section — ranking by median CPM,
   the control, the sample filter and the skip rules.
 - **`docs/usage.md`:** the four params, and `figures/[<split>/]top_detected/`
   in the output tree.
@@ -209,3 +209,17 @@ Tests (runs in /nemo/stp/babs/scratch/bootj/phipseq_top_detected/):
 - Start-up validation: unknown control value, `top_detected_by` not a
   colour_by column, unknown exclude column, and every control sample
   excluded all fail with a clear message before any job is submitted.
+
+### Change: rank by median (2026-12-09)
+
+Ranking by the mean let one replicate with very high counts take most of the
+top 25 (phipseq2 12CA5, all samples: PhIP_Seq2_26). Switched to the median
+CPM over the treatment's replicates; the CSV's summary columns are now
+`median_cpm_treatment` / `median_cpm_control`. Retested:
+- small test, fresh run with `Phage & beads`: 74/74 existing files
+  identical, 12 new files, same skip messages;
+- phipseq2: `top_peptides.py detected` rerun for all/1/2/NA with that run's
+  plot config (Nextflow does not hash bin/ scripts, so -resume would have
+  reused the old heatmaps). The 12CA5 top 25 is now mostly influenza
+  hemagglutinin, consistent across replicates (12CA5 is the anti-HA tag
+  antibody).

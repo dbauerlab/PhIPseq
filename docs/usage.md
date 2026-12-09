@@ -168,7 +168,7 @@ command line as `--<name> <value>`. [methods.md](methods.md) explains what
 they do. Leave them at their defaults unless you mean to change the method.
 
 **Top-detected heatmaps.** Set `top_detected_control` to draw, for every
-treatment, its 25 peptides with the highest mean CPM across its replicates
+treatment, its 25 peptides with the highest median CPM across its replicates
 next to the control samples. They are drawn for all samples and for each
 `split_by` value, using the controls of the same group. For example:
 
