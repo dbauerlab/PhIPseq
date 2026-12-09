@@ -44,36 +44,76 @@ PhIP_Seq1_6	Vir3	CAY9116A14_S5
 | `library` | phage library: `CoV` (T7CoV) or `Vir3` (T7 Vir3.2 / VirScan3). Picks the adapters to trim |
 | `sample_prefix` | start of the sample's FASTQ file names, up to the lane (see below) |
 
-**`samples_meta.csv`** (comma-separated) describes each sample:
+**`samples_meta.csv`** (comma-separated) describes each sample. It needs a
+`sample` column holding the `tc_id`s; every other column is yours, with any
+name:
 
 ```
-sample,ip,treatment
-PhIP_Seq1_5,IP4,Vir3 only
-PhIP_Seq1_6,IP4,Vir3 only
+sample,ip,plate,stock,treatment
+PhIP_Seq2_5,Y,1,Vir3 18.02,Vir3 only
+PhIP_Seq2_13,Y,1,Vir3 18.02,Vir3+Beads
+PhIP_Seq2_1,N,NA,Vir3 18.02,Vir3 18.02
 ```
 
-| Column | Meaning |
+Which columns the figures use is set in the params file (section 3), not
+by the column names:
+
+| Param | Role |
 |---|---|
-| `sample` | the `tc_id` from `samples.tsv` |
-| `ip` | the IP experiment the sample belongs to. QC figures are drawn for all samples and once per `ip` |
-| `treatment` | the condition. Sets the sample's colour in every figure; replicates share a treatment |
+| `colour_by` | **required.** The column that colours every figure. Give a list (`[treatment, stock]`) to draw every figure once per column |
+| `split_by` | optional, one column. Figures are drawn for all samples and once per value, in `figures/<value>/`. Without it, only all-samples figures |
+| `group_by` | sample order (x-axis, heatmap columns, table rows). Default: `split_by`, then the first `colour_by` column |
+| `style_by` | line style / marker shape in the line and PCA figures. Default: `split_by` in the all-samples figures, replicate within each split |
+
+For example, the PhIP_Seq1 layout (one figure set per IP, coloured by
+treatment) is:
+
+```yaml
+colour_by: treatment
+split_by:  ip
+```
 
 Rules:
 
-- Every sample in `samples.tsv` needs a row with an `ip` and a `treatment`.
-  A blank `treatment` in any row is an error.
-- Extra metadata rows (samples not in `samples.tsv`) are ignored, but their
-  treatments still take a colour, so colours stay the same across runs that
-  share a metadata file.
-- Treatment colours follow the order of first appearance in
-  `samples_meta.csv`. Override them with the `treatment_colors` param.
-- Samples are ordered by `ip`, then treatment, then `samples.tsv` order.
-  The sort is plain text, so `IP10` comes before `IP4`.
+- Every sample in `samples.tsv` needs a row. Extra rows (samples not in
+  `samples.tsv`) are ignored, but their values still take a colour, so
+  colours stay the same across runs that share a metadata file.
+- Headers and values are trimmed of spaces. **Blank, `NA`, `N/A` and `NaN`
+  values become the level `NA`**: grey in the figures, listed last, and
+  their own `figures/NA/` folder when they are in the `split_by` column.
+- `library` (from `samples.tsv`) can be used in any role. A metadata
+  column may not be called `tc_id`, `sample_prefix` or `replicate`.
+- **Order of a column's values** (colours, legend, sorting): order of first
+  appearance in the metadata file, except for the `split_by` column, which
+  is sorted as plain text (`IP10` before `IP4`). Fix any column's order
+  with `level_order`, e.g. `level_order: {treatment: [Vir3 only, Phage & beads]}`;
+  values you leave out follow, in the default order.
+- **Colours** come from the 20-colour `tab20` palette in that order. With
+  several `colour_by` columns, the later ones get a different palette
+  (`Dark2`, then `Set1`, `Accent`, `Set2`; `tab20b` when a column has more
+  values than that palette holds), so a colour means one thing even in
+  strips side by side. More than 20 values reuse colours (the pipeline
+  warns). Override any of them with `colours`, e.g.
+  `colours: {treatment: {Vir3 only: black}}`.
+- **Replicates** are numbered 1, 2, … among samples sharing every
+  `split_by` and `group_by` value, in `samples.tsv` order.
+- **Folder names.** `split_by` values are made safe for folder names
+  (`B17 s/n 0.56` → `figures/B17_s_n_0.56/`). A value named `all`, or two
+  values that give the same folder name, are errors.
+- **Several colour columns.** Each figure is drawn once per `colour_by`
+  column, with `_by_<column>` added to the file name
+  (`coverage_bar_by_treatment.png`, `coverage_bar_by_stock.png`). With one
+  colour column the names have no suffix. The two heatmaps are drawn once,
+  with one colour strip per column.
 - **A run can mix libraries** (`CoV` and `Vir3` samples). Figures that
   compare samples across peptides (PCA, top-variable heatmap) are drawn
-  only for groups whose samples share one library, so give each library
-  its own `ip` if you want them.
-- For differential enrichment, each `ip` also needs mock-IP samples with
+  only for groups whose samples share one library, so split by a column
+  that separates the libraries (e.g. `split_by: library`) if you want them.
+- The cleaned, merged metadata is written to
+  `results/sample_metadata.csv`, in plotting order with the `replicate`
+  numbers.
+- **Differential enrichment** (the legacy step) still needs a sheet with
+  `sample`, `ip` and `treatment` columns, and mock-IP samples with
   treatment `Phage & beads` (see
   [differential_enrichment.md](differential_enrichment.md)).
 
@@ -105,6 +145,10 @@ relative paths against the folder you launch from, not the params file.
 |---|---|
 | `samples` | **required**; `samples.tsv` |
 | `samples_meta` | **required**; `samples_meta.csv` |
+| `colour_by` | **required**; column(s) of `samples_meta.csv` to colour figures by (section 1) |
+| `split_by`, `group_by`, `style_by` | optional figure roles (section 1) |
+| `colours`, `level_order` | optional per-column colour overrides and value order (section 1) |
+| `meta_id_col` | the `samples_meta.csv` column holding the `tc_id`s. Default `sample` |
 | `fastq_dir` | **required**; the FASTQ folder |
 | `outdir` | **required**; where results go (can instead be given as `--outdir` on the command line) |
 | `lanes` | lanes to merge, e.g. `[L001, L002]`. Default: every lane found for each sample |
@@ -134,8 +178,9 @@ sbatch $PHIPSEQ_REPO_DIR/run_nextflow.sbatch -profile crick -params-file params.
   It only schedules the other jobs; watch them with `squeue -u $USER`.
 - **Before anything is submitted**, the pipeline checks that the required
   params are set, the sample sheets have the right columns and unique
-  `tc_id`s, every library has adapters, every sample has an `ip` and
-  `treatment`, and every sample has FASTQ for both mates on the same lanes.
+  `tc_id`s, every library has adapters, every sample has a metadata row,
+  the figure roles name existing columns, and every sample has FASTQ for
+  both mates on the same lanes.
   It also refuses an `outdir` inside a `protect_dirs` folder. Problems are
   listed in the head job's log.
 - **Work folder.** Intermediate files (merged and trimmed FASTQ, BAMs:
@@ -161,8 +206,9 @@ sbatch $PHIPSEQ_REPO_DIR/run_nextflow.sbatch -profile crick -params-file params.
 ├── results/
 │   ├── <tc_id>/{counts.tsv, cutadapt.log, bowtie2.log}   (+ <tc_id>.bam with save_bam)
 │   ├── count_matrix.csv, count_matrix_filtered.csv, filter_report.csv, qc_summary.csv
+│   ├── sample_metadata.csv          # the cleaned metadata, in plotting order
 │   ├── top_abundant_peptides.csv, top_abundant_peptides_wide.csv
-│   └── figures/{*.png, pca_scores.csv}, figures/<ip>/{same}
+│   └── figures/{*.png, pca_scores.csv}, figures/<split_by value>/{same}
 ├── logs/<step>/*.log      # each Python step's messages (filter report, QC table, PCA notes)
 └── pipeline_info/         # Nextflow execution report, timeline, trace, DAG
 ```
@@ -170,6 +216,8 @@ sbatch $PHIPSEQ_REPO_DIR/run_nextflow.sbatch -profile crick -params-file params.
 - Start with `results/qc_summary.csv` and
   `results/figures/overview_all_samples.png`. Columns ending in `_rate`
   and `pct_*` are fractions (0–1).
+- `qc_summary.csv`, `pca_scores.csv` and the top-abundant tables carry the
+  `split_by` and `colour_by` columns after `tc_id` and `library`.
 - [methods.md](methods.md) explains every file and figure.
 
 Once the results are checked, remove the run's intermediate files with

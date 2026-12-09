@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Plainer, completeness-focused figures to complement summarize.py's
-rank-abundance/Lorenz plots, coloured by treatment and drawn once for all
-samples (results/figures/) and once per IP condition
-(results/figures/<ip>/, see phipseq_samples.py):
+rank-abundance/Lorenz plots, coloured by one colour_by column and drawn once
+for all samples (results/figures/) and once per split_by value
+(results/figures/<value>/, see phipseq_samples.py):
   1. coverage_bar.png       -- % of designed library detected, per sample, at
                                 >=1 read (light bar) and at >= coverage_min_count
                                 reads (solid bar; see phipseq_filters.py)
@@ -16,15 +16,16 @@ samples (results/figures/) and once per IP condition
                                  "never detected" peptides called out explicitly
                                  and the below-threshold range shaded
 
-Usage (normally run by Nextflow, once per figure group):
-  completeness_figures.py --group <all|ip> --samples samples.tsv --samples-meta samples_meta.csv \
-      --metadata combined_metadata.csv --count-matrix count_matrix.csv [options]
-Writes under figures/ (group "all") or figures/<ip>/, relative to the
-current directory.
+Usage (normally run by Nextflow, once per figure group and colour_by column):
+  completeness_figures.py --group <all|value> --colour-index <i> --sample-table sample_table.csv \
+      --plot-config plot_config.json --metadata combined_metadata.csv --count-matrix count_matrix.csv [options]
+Writes under figures/ (group "all") or figures/<value>/, relative to the
+current directory. With several colour_by columns, each file name gets a
+_by_<column> suffix (coverage_bar_by_treatment.png).
 
 Ported from scripts/completeness_figures.py. Changed: the config block (JSON files + run_dir
--> argparse) and main(), which draws only --group instead of looping over
-every group. The plotting functions are unchanged.
+-> argparse), main(), which draws only --group instead of looping over
+every group, and the colour column, which was always treatment.
 """
 # --- Imports -----------------------------------------------------------------
 import argparse  # command-line parsing (replaces the JSON config files)
@@ -52,16 +53,16 @@ from scipy.stats import binom  # binomial distribution (used for its survival fu
 # (The threshold is only set once configure() runs, so it is read from the
 # module there rather than imported by name here.)
 import phipseq_filters
-# Shared sample-sheet loading, figure grouping (all samples / per IP) and
+# Shared sample-table loading, figure grouping (all samples / per split value) and
 # legend/colour/line-style helpers, so every figure script looks the same.
 import phipseq_samples
-from phipseq_samples import (LINESTYLE_CYCLE, figure_groups, legend_outside, load_samples, number,
-                             sample_label, select_group, style_legend_handles, style_map,
-                             treatment_legend_handles)
+from phipseq_samples import (LINESTYLE_CYCLE, color_of, colour_legend_handles, colour_scheme, figure_groups,
+                             figure_name, legend_outside, load_samples, number, sample_label, select_group,
+                             style_legend_handles, style_map)
 
 # Module-level settings used by the functions below, set by configure() from
 # the command line; the placeholders here just document what each one is.
-FIG_DIR = Path("figures")  # all-samples figures here; per-IP ones in FIG_DIR/<ip>/
+FIG_DIR = Path("figures")  # all-samples figures here; per-split ones in FIG_DIR/<value>/
 XTICK_ROTATION = None  # angle (degrees) of x-axis sample labels
 DETECTION_HISTOGRAM_NCOLS = None  # max number of subplot columns in the detection-histogram grid
 # Copied from phipseq_filters by configure(): reads needed for a peptide to
@@ -78,7 +79,8 @@ def parse_args(argv=None):
     phipseq_filters.add_args(p)
     p.add_argument("--metadata", required=True, help="combined_metadata.csv from build_reference.py")
     p.add_argument("--count-matrix", default="count_matrix.csv", help="raw count matrix")
-    p.add_argument("--group", required=True, help='figure group to draw: "all" or an ip')
+    p.add_argument("--group", required=True, help='figure group to draw: "all" or a split_by value')
+    phipseq_samples.add_colour_arg(p)
     p.add_argument("--xtick-rotation", type=number, required=True)
     p.add_argument("--detection-histogram-ncols", type=int, required=True)
     return p.parse_args(argv)
@@ -95,7 +97,7 @@ def configure(args):
     DETECTION_HISTOGRAM_NCOLS = args.detection_histogram_ncols
 
 # Neutral colour for the "never detected" bin, kept distinct from the
-# treatment palette.
+# level palette.
 MISSING_COLOR = "dimgray"
 # Shading for the 1..(coverage_min_count - 1) read range: detected, but
 # below the coverage threshold.
@@ -201,27 +203,28 @@ def own_library_counts(mat, lib_of_ref, srow):
 
 
 # ---------------------------------------------------------------------------
-# plot_coverage(mat, lib_of_ref, group, colors) -> None (writes a PNG)
+# plot_coverage(mat, lib_of_ref, group, colour) -> None (writes a PNG)
 #   In:  count matrix, ref_id -> library map, one figure group (dict from
-#        phipseq_samples.figure_groups) and the treatment -> colour dict.
+#        phipseq_samples.figure_groups) and a colour scheme
+#        (phipseq_samples.colour_scheme: column, level -> colour, suffix).
 #   Out: <group fig_dir>/coverage_bar.png -- one bar per sample showing the %
 #        of its library detected at >= 1 read (pale bar) with the % at
 #        >= COVERAGE_MIN_COUNT reads (solid bar) drawn over it.
 #   Called by main() once per figure group.
 # ---------------------------------------------------------------------------
-def plot_coverage(mat, lib_of_ref, group, colors):
+def plot_coverage(mat, lib_of_ref, group, colour):
     samples = group["samples"]  # sample-sheet rows belonging to this group
     # Width grows with the number of samples (1.2 inch per bar + margin); 4 in tall.
     fig, ax = plt.subplots(figsize=(1.2 * len(samples) + 2, 4))
     labels, pcts_any, pcts_min = [], [], []  # x labels, % at >=1 read, % at >=threshold
     for _, srow in samples.iterrows():  # iterrows yields (index, row Series) pairs
         counts = own_library_counts(mat, lib_of_ref, srow)  # this sample's own-library counts
-        labels.append(sample_label(srow, group))  # tick label (ip-prefixed in the "all" group)
+        labels.append(sample_label(srow, group))  # tick label (split-prefixed in the "all" group)
         # Mean of a boolean mask = fraction of True values; x100 = percent.
         # Guard against an empty library (mean of empty -> NaN) by using 0.
         pcts_any.append(100 * (counts > 0).mean() if len(counts) else 0)
         pcts_min.append(100 * (counts >= COVERAGE_MIN_COUNT).mean() if len(counts) else 0)
-    bar_colors = [colors[t] for t in samples["treatment"]]  # one colour per bar, by treatment
+    bar_colors = [color_of(srow, colour) for _, srow in samples.iterrows()]  # one colour per bar
     # Two bar layers at the same x positions: a translucent (alpha=0.35) ">=1
     # read" bar, then the opaque ">= threshold" bar on top. The >=threshold
     # value is always <= the >=1 value, so the pale part shows the difference.
@@ -238,15 +241,15 @@ def plot_coverage(mat, lib_of_ref, group, colors):
     threshold_handles = [Line2D([], [], linestyle="", label="— detected at —"),
                          Patch(facecolor="gray", alpha=0.35, edgecolor="black", label=">= 1 read"),
                          Patch(facecolor="gray", edgecolor="black", label=f">= {COVERAGE_MIN_COUNT} reads")]
-    # Treatment colour key + the threshold key, placed outside the axes on the right.
-    legend_outside(ax, treatment_legend_handles(samples, colors) + threshold_handles, fontsize=8)
+    # Colour key + the threshold key, placed outside the axes on the right.
+    legend_outside(ax, colour_legend_handles(samples, colour) + threshold_handles, fontsize=8)
     # bbox_inches="tight" grows the saved image so the outside legend isn't cropped.
-    fig.savefig(group["fig_dir"] / "coverage_bar.png", dpi=150, bbox_inches="tight")
+    fig.savefig(group["fig_dir"] / figure_name("coverage_bar.png", colour), dpi=150, bbox_inches="tight")
     plt.close(fig)  # free the figure's memory (many figures are made in one run)
 
 
 # ---------------------------------------------------------------------------
-# plot_rarefaction(mat, lib_of_ref, group, colors, min_count=1) -> None
+# plot_rarefaction(mat, lib_of_ref, group, colour, min_count=1) -> None
 #   In:  as plot_coverage, plus min_count (1 = any read; >1 = stricter threshold).
 #   Out: <group fig_dir>/rarefaction_curves.png (min_count == 1) or
 #        rarefaction_curves_min<min_count>.png -- one curve per sample of
@@ -254,11 +257,12 @@ def plot_coverage(mat, lib_of_ref, group, colors):
 #        that flattens out means more sequencing would find few new peptides.
 #   Called by main() twice per group (min_count=1 and min_count=COVERAGE_MIN_COUNT).
 # ---------------------------------------------------------------------------
-def plot_rarefaction(mat, lib_of_ref, group, colors, min_count=1):
+def plot_rarefaction(mat, lib_of_ref, group, colour, min_count=1):
     """Rarefaction curves for peptides reaching >= min_count reads: exact
     (Hurlbert) for min_count=1, binomial thinning otherwise."""
-    # Map each value of the group's style column (ip in "all", replicate per
-    # IP) to a line style ("-", "--", ...), so colour = treatment, dash = ip/replicate.
+    # Map each value of the group's style column (split_by in "all", replicate
+    # per split) to a line style ("-", "--", ...), so colour = colour column,
+    # dash = style column.
     linestyles = style_map(group, LINESTYLE_CYCLE)
     fig, ax = plt.subplots(figsize=(7, 5))  # a single 7x5-inch panel
     lib_sizes = set()  # distinct library sizes seen -> dotted reference lines
@@ -279,8 +283,8 @@ def plot_rarefaction(mat, lib_of_ref, group, colors, min_count=1):
             unique_at_depth = expected_unique_at_depths(counts, depths)
         else:
             unique_at_depth = expected_at_least_at_depths(counts, depths, min_count)
-        # One line per sample: colour by treatment, line style by ip/replicate.
-        ax.plot(depths, unique_at_depth, marker="o", markersize=3, color=colors[srow["treatment"]],
+        # One line per sample: colour by the colour column, line style by the style column.
+        ax.plot(depths, unique_at_depth, marker="o", markersize=3, color=color_of(srow, colour),
                 linestyle=linestyles[srow[group["style_col"]]], linewidth=1.2)
     # Dotted horizontal line at each library size: the ceiling a curve could reach.
     for size in lib_sizes:
@@ -294,17 +298,17 @@ def plot_rarefaction(mat, lib_of_ref, group, colors, min_count=1):
     ax.set_title(f"Have we sequenced deep enough? (rarefaction, >= {min_count} read{'s' if min_count > 1 else ''})"
                  + group["title_suffix"]
                  + "\ncurve flattening = fully saturated at this depth; dotted = designed library size")
-    # Legend: treatment colours (as lines) followed by the line-style key.
-    legend_outside(ax, treatment_legend_handles(group["samples"], colors, kind="line")
+    # Legend: level colours (as lines) followed by the line-style key.
+    legend_outside(ax, colour_legend_handles(group["samples"], colour, kind="line")
                    + style_legend_handles(group, linestyles, kind="line"), fontsize=8)
     # File name depends on min_count, e.g. rarefaction_curves_min10.png.
     name = "rarefaction_curves.png" if min_count == 1 else f"rarefaction_curves_min{min_count}.png"
-    fig.savefig(group["fig_dir"] / name, dpi=150, bbox_inches="tight")
+    fig.savefig(group["fig_dir"] / figure_name(name, colour), dpi=150, bbox_inches="tight")
     plt.close(fig)  # release memory
 
 
 # ---------------------------------------------------------------------------
-# plot_detection_histogram(mat, lib_of_ref, group, colors) -> None
+# plot_detection_histogram(mat, lib_of_ref, group, colour) -> None
 #   In:  as plot_coverage.
 #   Out: <group fig_dir>/detection_histogram.png -- a grid with one subplot per
 #        sample: a grey bar for peptides with 0 reads, a log-binned histogram
@@ -312,7 +316,7 @@ def plot_rarefaction(mat, lib_of_ref, group, colors, min_count=1):
 #        (COVERAGE_MIN_COUNT - 1) read range (detected but below threshold).
 #   Called by main() once per figure group.
 # ---------------------------------------------------------------------------
-def plot_detection_histogram(mat, lib_of_ref, group, colors):
+def plot_detection_histogram(mat, lib_of_ref, group, colour):
     samples = group["samples"]  # this group's sample-sheet rows
     n_samples = len(samples)  # one subplot per sample
     ncols = min(DETECTION_HISTOGRAM_NCOLS, n_samples)  # don't make empty columns for small groups
@@ -338,8 +342,8 @@ def plot_detection_histogram(mat, lib_of_ref, group, colors):
         # i.e. left of the first histogram bin (which starts at 1 read).
         ax.bar([0.5], [n_missing], width=0.9, color=MISSING_COLOR)
         if len(nonzero):
-            # Histogram of reads per detected peptide, coloured by treatment.
-            ax.hist(nonzero, bins=bins, color=colors[srow["treatment"]], edgecolor="black", linewidth=0.3)
+            # Histogram of reads per detected peptide, in the sample's colour.
+            ax.hist(nonzero, bins=bins, color=color_of(srow, colour), edgecolor="black", linewidth=0.3)
         # Shade x from 1 to COVERAGE_MIN_COUNT (detected, but below threshold);
         # zorder=0 draws it behind the bars.
         ax.axvspan(1, COVERAGE_MIN_COUNT, color=BELOW_THRESHOLD_COLOR, alpha=0.3, zorder=0)
@@ -347,8 +351,8 @@ def plot_detection_histogram(mat, lib_of_ref, group, colors):
         # the 0-read bar at x = 0.5 can sit on the same axis as the log-scale
         # histogram (a pure log axis cannot show values <= 0).
         ax.set_xscale("symlog", linthresh=1)
-        # Two-line subplot title: sample + treatment, then the counts summary.
-        ax.set_title(f"{sample_label(srow, group)} - {srow['treatment']}\n"
+        # Two-line subplot title: sample + its colour-column level, then the counts summary.
+        ax.set_title(f"{sample_label(srow, group)} - {srow[colour['column']]}\n"
                      f"{n_missing} missing, {n_below} below {COVERAGE_MIN_COUNT} / {len(counts)} designed",
                      fontsize=9)
         ax.set_xlabel("Reads per peptide")
@@ -363,11 +367,11 @@ def plot_detection_histogram(mat, lib_of_ref, group, colors):
     fig.suptitle("Per-peptide detection: how many are missing vs. how well are the rest covered?"
                  + group["title_suffix"])
     # One shared legend for the whole figure: the 0-read bar, the shaded band,
-    # an invisible-line text header, then one entry per treatment colour.
+    # an invisible-line text header, then one entry per level colour.
     handles = [Patch(color=MISSING_COLOR, label="never detected (0 reads)"),
                Patch(color=BELOW_THRESHOLD_COLOR, alpha=0.3,
                      label=f"below coverage threshold (1-{COVERAGE_MIN_COUNT - 1} reads)"),
-               Line2D([], [], linestyle="", label="detected peptides, by")] + treatment_legend_handles(samples, colors)
+               Line2D([], [], linestyle="", label="detected peptides, by")] + colour_legend_handles(samples, colour)
     # Figure legend anchored just right of the figure (x = 1.0), centred vertically.
     fig.legend(handles=handles, loc="center left", bbox_to_anchor=(1.0, 0.5), borderaxespad=0, fontsize=9)
     # rect leaves headroom above the top row of subplot titles for the
@@ -375,19 +379,21 @@ def plot_detection_histogram(mat, lib_of_ref, group, colors):
     # and the two overlap.
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     # bbox_inches="tight" also captures the legend that sits outside the figure.
-    fig.savefig(group["fig_dir"] / "detection_histogram.png", dpi=150, bbox_inches="tight")
+    fig.savefig(group["fig_dir"] / figure_name("detection_histogram.png", colour), dpi=150, bbox_inches="tight")
     plt.close(fig)  # release memory
 
 
 # ---------------------------------------------------------------------------
-# main() -- entry point: load inputs, then draw every figure for the --group group.
-#   In:  args from parse_args(): the two sample sheets, combined_metadata.csv
-#        and count_matrix.csv (written by summarize.py count-matrix).
-#   Out: the four PNGs for that figure group (all samples, or one IP).
+# main() -- entry point: load inputs, then draw every figure for the --group
+# group, coloured by the --colour-index colour_by column.
+#   In:  args from parse_args(): the sample table, plot config,
+#        combined_metadata.csv and count_matrix.csv (written by summarize.py count-matrix).
+#   Out: the four PNGs for that figure group (all samples, or one split value).
 # ---------------------------------------------------------------------------
 def main(args):
-    # samples: merged, plot-ordered sample sheet; colors: treatment -> colour.
-    samples, colors = load_samples(args.samples, args.samples_meta)
+    # samples: merged, plot-ordered sample table; colour: the colour column's scheme.
+    samples = load_samples(args.sample_table)
+    colour = colour_scheme(args.colour_index)
     meta = pd.read_csv(args.metadata, dtype=str)  # dtype=str: keep every column as text
     # Series indexed by ref_id whose values are library names (ref_id -> library).
     lib_of_ref = meta.set_index("ref_id")["library"]
@@ -396,18 +402,18 @@ def main(args):
     # already dropped the undetected peptides.
     mat = pd.read_csv(args.count_matrix, index_col=0)
 
-    # figure_groups yields the "all samples" group then one group per IP, each
+    # figure_groups yields the "all samples" group then one group per split value, each
     # with its own output folder (created if missing).
     # Only --group is drawn (Nextflow runs this once per group).
     for group in [select_group(figure_groups(samples, FIG_DIR), args.group)]:
-        plot_coverage(mat, lib_of_ref, group, colors)
-        plot_rarefaction(mat, lib_of_ref, group, colors)  # >= 1 read (exact)
-        plot_rarefaction(mat, lib_of_ref, group, colors, min_count=COVERAGE_MIN_COUNT)  # thinning
-        plot_detection_histogram(mat, lib_of_ref, group, colors)
+        plot_coverage(mat, lib_of_ref, group, colour)
+        plot_rarefaction(mat, lib_of_ref, group, colour)  # >= 1 read (exact)
+        plot_rarefaction(mat, lib_of_ref, group, colour, min_count=COVERAGE_MIN_COUNT)  # thinning
+        plot_detection_histogram(mat, lib_of_ref, group, colour)
         # Progress message on stderr. "{{" / "}}" are literal braces in an
         # f-string, so this prints shell-style "rarefaction_curves{,_min10}.png".
-        print(f"Wrote coverage_bar.png, rarefaction_curves{{,_min{COVERAGE_MIN_COUNT}}}.png, detection_histogram.png "
-              f"to {group['fig_dir']}", file=sys.stderr)
+        print(f"Wrote coverage_bar, rarefaction_curves{{,_min{COVERAGE_MIN_COUNT}}}, detection_histogram "
+              f"({colour['column']}) to {group['fig_dir']}", file=sys.stderr)
 
 
 # Run main() only when executed as a script, not when imported.

@@ -88,30 +88,51 @@ flowchart TD
 
 ## Figure groups and colouring
 
-`bin/phipseq_samples.py` holds the sample-sheet, colour and figure-group
-logic shared by every figure tool. Nextflow runs each figure tool once
-per group.
+At start-up, the pipeline merges `samples.tsv` with the sample metadata,
+cleans it (trimmed values; blank, `NA`, `N/A` and `NaN` become the level
+`NA`) and applies the figure roles set by params
+(`subworkflows/local/sample_metadata.nf`). It writes two files that every
+figure tool reads: the merged sample table, in plotting order with
+replicate numbers (published as `results/sample_metadata.csv`), and a plot
+config with the roles, each role column's value order, the colour
+overrides and the figure groups. `bin/phipseq_samples.py` turns these into
+colours, groups, labels and legends. [usage.md](usage.md#1-sample-sheets)
+describes the params.
 
 - **Groups.** Each QC figure is drawn once for all samples
-  (`results/figures/`) and once per IP (`results/figures/<ip>/`), with the
-  same file names and the group in the title.
-- **Colour = treatment**, fixed across every figure and group so IP4 and
-  IP5 are directly comparable. Colours come from `tab20` in order of first
-  appearance in `samples_meta.csv`, with optional overrides from the
-  `treatment_colors` param. More than 20 treatments would
-  wrap and reuse colours.
+  (`results/figures/`) and, with `split_by` set, once per value of that
+  column (`results/figures/<value>/`), with the same file names and the
+  group in the title. Nextflow runs each figure tool once per group.
+- **Colour = each `colour_by` column**, fixed across every figure and group
+  so the per-split figures are directly comparable. Colours come from
+  `tab20` in the column's value order (first appearance in the metadata
+  file, or `level_order`), with `NA` in light grey and optional overrides
+  from the `colours` param. Later `colour_by` columns use a different
+  qualitative palette (`Dark2`, `Set1`, `Accent`, `Set2` in turn, or
+  `tab20b` when the column has more values than that palette holds), so
+  their colours don't repeat the first column's. More than 20 values wrap
+  and reuse colours.
+  With several `colour_by` columns, each per-sample figure is drawn once
+  per column (Nextflow runs one task per group and column), with a
+  `_by_<column>` file-name suffix; the two heatmaps are drawn once with
+  one colour strip per column.
 - **Line style / marker** applies to the line and scatter figures
-  (rank-abundance, Lorenz, rarefaction, PCA). It encodes **ip** in
-  the all-samples figures and **replicate** in the per-IP figures.
-  Replicates are numbered 1, 2, … within ip + treatment, in `samples.tsv`
-  order. In the all-samples figures, tick labels are prefixed with the ip.
-- **Sample order** is by ip, then treatment (`samples_meta.csv` order),
-  then `samples.tsv` order, so replicates sit side by side. This is also
-  the column order of `count_matrix.csv` and the row order of
-  `qc_summary.csv`. Sorting is by plain string, so `IP10` would sort before
+  (rank-abundance, Lorenz, rarefaction, PCA). By default it encodes the
+  **`split_by` value** in the all-samples figures (replicate, without a
+  split) and **replicate** in the per-split figures; `style_by` sets one
+  column for all of them. Replicates are numbered 1, 2, … among samples
+  sharing every `split_by` and `group_by` value, in `samples.tsv` order.
+  In the all-samples figures, tick labels are prefixed with the `split_by`
+  value.
+- **Sample order** follows the `group_by` columns (default: `split_by`,
+  then the first `colour_by` column), each in its value order, then
+  `samples.tsv` order, so replicates sit side by side. This is also the
+  column order of `count_matrix.csv` and the row order of
+  `qc_summary.csv`. The `split_by` column's values are sorted as plain
+  strings unless `level_order` gives them, so `IP10` would sort before
   `IP4`.
 - Near-dropout markers are black and the "never detected" histogram bin is
-  dim grey, to stay distinct from the treatment palette.
+  dim grey, to stay distinct from the colour palette.
 - **PCA** is computed separately for each group: log10(CPM + 1) of the
   group's samples, where CPM divides by each sample's raw own-library read
   total.
@@ -122,7 +143,7 @@ per group.
   - PCA is skipped, with a stderr message, if the group's samples span
     several libraries, or if a group has fewer than 3 samples or fewer
     than 2 passing peptides. In a mixed-library run, a group with one
-    library's samples (e.g. one `ip` per library) still gets a PCA.
+    library's samples (e.g. `split_by: library`) still gets a PCA.
 
 ## Reference data
 
@@ -208,11 +229,12 @@ checked.
 - **CLI:** none.
 
 
-### summarize.py (`COUNT_MATRIX`, `QC_SUMMARY`, `CORE_QC_FIGURES`)
+### summarize.py (`COUNT_MATRIX`, `QC_SUMMARY`, `CORE_QC_FIGURES`, `BATCH_CORRELATION`)
 - **Purpose:** build the count matrix and the core QC report. Steps 1–2
-  are the `count-matrix` subcommand, 3–4 `qc-summary`, and 5
-  `core-figures` (once per figure group).
-- **Inputs:** the two sample sheets, `combined_metadata.csv`, each
+  are the `count-matrix` subcommand, 3–4 `qc-summary`, 5 `core-figures`
+  (once per figure group and colour column) and 6 `batch-correlation`
+  (once per figure group).
+- **Inputs:** the sample table and plot config, `combined_metadata.csv`, each
   sample's `counts.tsv`/`cutadapt.log`/`bowtie2.log`, and the filter and
   figure params.
 - **Steps:**
@@ -237,15 +259,20 @@ checked.
      - `gini_own_library`;
      - `shannon_entropy` and `normalized_shannon_entropy` (H / log2 of the
        designed library size).
-  5. **Figures per group** (all samples and each IP):
+  5. **Figures per group** (all samples and each `split_by` value) and
+     colour column:
      - `rank_abundance.png`;
      - `lorenz_curves.png`;
-     - `batch_correlation_<library>.png`: Pearson r of log1p counts over
-       group-filtered peptides, with treatment colour strips. The colour
-       scale is clipped at 0, so negative r shows as 0;
      - `shannon_entropy.png`;
      - `pca_samples.png` and `pca_scores.csv` (see
-       [Figure groups](#figure-groups-and-colouring)).
+       [Figure groups](#figure-groups-and-colouring)). The scores are
+       written once per group (by the first colour column's task), with
+       `tc_id`, the `split_by` and `colour_by` columns and `replicate`.
+  6. **`batch-correlation`** (`BATCH_CORRELATION`, once per group):
+     `batch_correlation_<library>.png`, the Pearson r of log1p counts over
+     group-filtered peptides, with one colour strip per `colour_by` column
+     on the top and left edges. The colour scale is clipped at 0, so
+     negative r shows as 0.
 - **Failure modes:**
   - **A missing or empty `counts.tsv` is an error.** Before building the
     matrix, the script checks every sample and exits listing all missing
@@ -255,7 +282,7 @@ checked.
   - A truncated log raises `AttributeError`.
 
 ### completeness_figures.py (`COMPLETENESS_FIGURES`)
-- **Inputs:** sample sheets, `combined_metadata.csv`, `count_matrix.csv`,
+- **Inputs:** sample table and plot config, `combined_metadata.csv`, `count_matrix.csv`,
   `coverage_min_count`, `xtick_rotation`, `detection_histogram_ncols`.
 - **Outputs (per group):**
   - `coverage_bar.png`: % of own library detected, solid ≥ 10 reads over
@@ -271,7 +298,7 @@ checked.
     band shaded. The panel title gives the missing/below-threshold counts.
 
 ### evenness_figure.py (`EVENNESS_FIGURE`)
-- **Inputs:** sample sheets, `combined_metadata.csv`, `count_matrix.csv`,
+- **Inputs:** sample table and plot config, `combined_metadata.csv`, `count_matrix.csv`,
   `outlier_threshold`, `xtick_rotation`.
 - **Output:** `evenness_summary.png` per group.
   - Each sample's detected own-library peptides are drawn as a P10–P90
@@ -291,12 +318,12 @@ checked.
     entry per library in the group.
   - The bottom panel is the evenness plot, with near-dropout and missing
     counts on its tick labels.
-- The file name is the same in the per-IP folders, where it covers only
-  that IP's samples.
+- The file name is the same in the per-split folders, where it covers only
+  that value's samples.
 
 ### top_peptides.py (`TOP_VARIABLE_HEATMAP`, `TOP_ABUNDANT_TABLES`)
 - **Inputs:**
-  - sample sheets and `combined_metadata.csv`;
+  - sample table, plot config and `combined_metadata.csv`;
   - `count_matrix.csv` for the heatmap and `count_matrix_filtered.csv`
     for the tables;
   - the filter params, `heatmap_n_top_variable_peptides`,
@@ -310,14 +337,16 @@ checked.
   - `top_variable_heatmap.png` per group: the top N (100) peptides by
     variance of log10(CPM + 1) within the group, among peptides passing
     the group's filter.
-    - Rows are clustered (average linkage) and columns are in treatment
-      order under a colour strip.
+    - Rows are clustered (average linkage) and columns are in sample order
+      under one colour strip per `colour_by` column.
     - Rows are labelled `source_id | organism | protein start-end`, with
       names shortened.
   - `results/top_abundant_peptides.csv`: long format, one row per
-    sample × rank (top 20). Columns: `tc_id`, `ip`, `treatment`, `rank`,
+    sample × rank (top 20). Columns: `tc_id`, the `split_by` and
+    `colour_by` columns, `rank`,
     `ref_id`, `peptide_label`, `read_pairs`, `cpm`,
     `fraction_of_sample_reads`, `organism`, `protein_name`, `start`/`end`,
     `peptide_aa`.
   - `results/top_abundant_peptides_wide.csv`: a rank × sample grid of
-    labels, with column headers `<ip> <treatment> <tc_id>`.
+    labels. Column headers are the sample's `split_by` and `colour_by`
+    values, then its `tc_id` (e.g. `IP4 Vir3 only PhIP_Seq1_5`).

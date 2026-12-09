@@ -17,7 +17,8 @@ Rules (see nextflow_plan.md, section 8):
     diff summary and PNGs a pixel comparison, to show *how* they differ --
     but any mismatch still counts as a difference.
 The baseline's differential*/ folders, the Nextflow run's pipeline_info/ and
-logs/, and log files written by the old scripts' wrappers are not compared.
+logs/, log files written by the old scripts' wrappers, and files only the
+Nextflow pipeline writes (NEW_ONLY_FILES) are not compared.
 Exits 0 only when nothing differs and no file is missing on either side.
 """
 import hashlib
@@ -29,6 +30,8 @@ from pathlib import Path
 # Folders/files that only one of the two pipelines writes.
 SKIP_DIRS = {"differential", "differential_vs_beads", "pipeline_info", "logs", "data"}
 SKIP_SUFFIXES = {".bam"}
+# Outputs the old pipeline never wrote: the merged sample metadata table.
+NEW_ONLY_FILES = {Path("results/sample_metadata.csv")}
 
 
 def md5(path):
@@ -52,7 +55,7 @@ def collect(root):
             for fn in filenames:
                 p = Path(dirpath) / fn
                 rel = p.relative_to(root)
-                if any(part in SKIP_DIRS for part in rel.parts):
+                if any(part in SKIP_DIRS for part in rel.parts) or rel in NEW_ONLY_FILES:
                     continue
                 if p.suffix not in SKIP_SUFFIXES:
                     files.add(rel)

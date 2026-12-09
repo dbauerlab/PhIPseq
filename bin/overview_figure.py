@@ -2,19 +2,20 @@
 """One combined figure comparing samples together: coverage (%% of
 designed peptides detected at >=1 read and at >= coverage_min_count reads,
 see phipseq_filters.py) and evenness (typical range + near-dropout
-outliers) side by side, coloured by treatment. Drawn once for all samples
-(results/figures/) and once per IP condition (results/figures/<ip>/, see
-phipseq_samples.py).
+outliers) side by side, coloured by one colour_by column. Drawn once for
+all samples (results/figures/) and once per split_by value
+(results/figures/<value>/, see phipseq_samples.py).
 
-Usage (normally run by Nextflow, once per figure group):
-  overview_figure.py --group <all|ip> --samples samples.tsv --samples-meta samples_meta.csv \
-      --metadata combined_metadata.csv --count-matrix count_matrix.csv [options]
-Writes under figures/ (group "all") or figures/<ip>/, relative to the
-current directory.
+Usage (normally run by Nextflow, once per figure group and colour_by column):
+  overview_figure.py --group <all|value> --colour-index <i> --sample-table sample_table.csv \
+      --plot-config plot_config.json --metadata combined_metadata.csv --count-matrix count_matrix.csv [options]
+Writes under figures/ (group "all") or figures/<value>/, relative to the
+current directory; with several colour_by columns the file name gets a
+_by_<column> suffix.
 
 Ported from scripts/overview_figure.py. Changed: the config block (JSON files + run_dir
--> argparse) and main(), which draws only --group instead of looping over
-every group. The plotting functions are unchanged.
+-> argparse), main(), which draws only --group instead of looping over
+every group, and the colour column, which was always treatment.
 """
 import argparse  # command-line parsing (replaces the JSON config files)
 import sys  # sys.stderr for progress messages
@@ -40,14 +41,14 @@ from matplotlib.patches import Patch
 # module there rather than imported by name here.)
 import phipseq_filters
 # Shared helpers (bin/phipseq_samples.py): which sample subsets to draw, the
-# outside-the-axes legend, tick labels, the treatment colour legend, and sample loading.
+# outside-the-axes legend, tick labels, the colour legend, and sample loading.
 import phipseq_samples
-from phipseq_samples import (figure_groups, legend_outside, load_samples, number, sample_label, select_group,
-                             treatment_legend_handles)
+from phipseq_samples import (color_of, colour_legend_handles, colour_scheme, figure_groups, figure_name,
+                             legend_outside, load_samples, number, sample_label, select_group)
 
 # Module-level settings used by the functions below, set by configure() from
 # the command line; the placeholders here just document what each one is.
-FIG_DIR = Path("figures")  # all-samples figures here; per-IP ones in FIG_DIR/<ip>/
+FIG_DIR = Path("figures")  # all-samples figures here; per-split ones in FIG_DIR/<value>/
 OUTLIER_THRESHOLD = None  # reads
 XTICK_ROTATION = None  # degrees to rotate x tick labels (90 = vertical)
 # Copied from phipseq_filters by configure(): reads needed for a peptide to
@@ -64,7 +65,8 @@ def parse_args(argv=None):
     phipseq_filters.add_args(p)
     p.add_argument("--metadata", required=True, help="combined_metadata.csv from build_reference.py")
     p.add_argument("--count-matrix", default="count_matrix.csv", help="raw count matrix")
-    p.add_argument("--group", required=True, help='figure group to draw: "all" or an ip')
+    p.add_argument("--group", required=True, help='figure group to draw: "all" or a split_by value')
+    phipseq_samples.add_colour_arg(p)
     p.add_argument("--outlier-threshold", type=number, required=True)
     p.add_argument("--xtick-rotation", type=number, required=True)
     return p.parse_args(argv)
@@ -80,10 +82,10 @@ def configure(args):
     OUTLIER_THRESHOLD = args.outlier_threshold
     XTICK_ROTATION = args.xtick_rotation
 
-# Near-dropout markers are black so they stay distinct from the treatment palette.
+# Near-dropout markers are black so they stay distinct from the level palette.
 OUTLIER_COLOR = "black"
 
-# Room below the evenness panel for the rotated "<ip> <tc_id> (N ND, N miss)" tick labels.
+# Room below the evenness panel for the rotated "<split value> <tc_id> (N ND, N miss)" tick labels.
 TICK_LABEL_HEIGHT_IN = 3.2
 
 
@@ -91,12 +93,12 @@ TICK_LABEL_HEIGHT_IN = 3.2
 #   In:  mat        -- raw count matrix (rows = peptide ref_ids, columns = sample tc_ids)
 #        lib_of_ref -- Series mapping ref_id -> library name ("CoV"/"Vir3")
 #        group      -- dict from figure_groups(): samples (DataFrame), fig_dir, title_suffix, name
-#        colors     -- dict treatment -> matplotlib colour
+#        colour     -- colour scheme (phipseq_samples.colour_scheme: column, level -> colour, suffix)
 #   Out: nothing returned; writes <group fig_dir>/overview_all_samples.png.
 #   Top panel: coverage bars (% of own-library peptides with >=1 read, light, and with
 #   >= COVERAGE_MIN_COUNT reads, solid). Bottom panel: the same evenness plot as
 #   evenness_figure.py (P10-P90 bar, median dot, near-dropout markers).
-def plot_overview(mat, lib_of_ref, group, colors):
+def plot_overview(mat, lib_of_ref, group, colour):
     samples = group["samples"]  # the sample-sheet rows in this group, already in plotting order
     # Two axes stacked vertically (2 rows, 1 column): unpacked into ax_cov (top) and ax_even
     # (bottom). Width grows 0.7 in per sample; height = 8.5 in of panels + tick label space.
@@ -107,7 +109,7 @@ def plot_overview(mat, lib_of_ref, group, colors):
     # iterrows() yields (index, row) pairs; enumerate adds i = 0, 1, 2... used as the x position.
     for i, (_, srow) in enumerate(samples.iterrows()):
         tc_id, library = srow["tc_id"], srow["library"]  # sample ID and the library it was grown from
-        color = colors[srow["treatment"]]  # this sample's treatment colour (same in both panels)
+        color = color_of(srow, colour)  # this sample's colour (same in both panels)
         # "Own-library" peptides: boolean mask picks ref_ids whose library matches this
         # sample's, .index gives those ref_ids, and intersection() keeps only ones that are
         # actually rows of the count matrix (so the row lookup in .loc below cannot raise a KeyError).
@@ -158,7 +160,7 @@ def plot_overview(mat, lib_of_ref, group, colors):
         # trailing "if b" keeps only the non-empty ones.
         extra_bits = [b for b in [f"{len(outliers)} ND" if len(outliers) else "",
                                   f"{n_missing} miss" if n_missing else ""] if b]
-        label = sample_label(srow, group)  # "<ip> <tc_id>" in the all-samples figure, else tc_id
+        label = sample_label(srow, group)  # "<split value> <tc_id>" in the all-samples figure, else tc_id
         cov_labels.append(label)  # coverage panel: plain label
         # Evenness panel: label plus " (N ND, N miss)" when there is anything to report
         # (unlike evenness_figure.py, no " (clean)" suffix otherwise).
@@ -177,10 +179,10 @@ def plot_overview(mat, lib_of_ref, group, colors):
     designed = lib_of_ref.value_counts().reindex(group_libs, fill_value=0)
     designed_text = ", ".join(f"{n:,} designed ({lib})" for lib, n in designed.items())  # {n:,} = 115,753
     ax_cov.set_title(f"Coverage (bar labels: peptides with >= {COVERAGE_MIN_COUNT} reads; {designed_text})")
-    # Legend right of the coverage panel: treatment header + colour squares, then a
+    # Legend right of the coverage panel: colour-column header + colour squares, then a
     # "detected at" header (an invisible Line2D whose only purpose is its label) and two
     # gray Patch swatches mimicking the light (>=1 read) and solid (>=min count) bars.
-    legend_outside(ax_cov, treatment_legend_handles(samples, colors) + [
+    legend_outside(ax_cov, colour_legend_handles(samples, colour) + [
         Line2D([], [], linestyle="", label="— detected at —"),
         Patch(facecolor="gray", alpha=0.35, edgecolor="black", label=">= 1 read"),
         Patch(facecolor="gray", edgecolor="black", label=f">= {COVERAGE_MIN_COUNT} reads"),
@@ -197,7 +199,7 @@ def plot_overview(mat, lib_of_ref, group, colors):
     ax_even.set_ylabel("Reads per peptide (log scale)")
     ax_even.set_title(f"Evenness (10th-90th percentile + outliers)\n(ND = near-dropout, <={OUTLIER_THRESHOLD} reads)")
     # Legend right of the evenness panel, built from empty Line2D "proxy" artists that only
-    # carry a style + label (treatment colours are already explained in the top legend).
+    # carry a style + label (the colours are already explained in the top legend).
     legend_outside(ax_even, [
         Line2D([], [], color="gray", linewidth=6, label="typical range (10th-90th percentile)"),
         Line2D([], [], marker="o", linestyle="", color="white", markeredgecolor="black", markersize=7,
@@ -219,31 +221,34 @@ def plot_overview(mat, lib_of_ref, group, colors):
     # hspace=0.9: vertical gap between panels as a fraction of the average panel height.
     fig.subplots_adjust(right=1 - 3.2 / fig.get_figwidth(), bottom=TICK_LABEL_HEIGHT_IN / fig.get_figheight(),
                         top=1 - 0.9 / fig.get_figheight(), hspace=0.9)
-    # Same file name in every group folder (the per-IP copy covers only that IP's samples).
-    fig.savefig(group["fig_dir"] / "overview_all_samples.png", dpi=150)
+    # Same file name in every group folder (the per-split copy covers only that value's samples).
+    out = group["fig_dir"] / figure_name("overview_all_samples.png", colour)
+    fig.savefig(out, dpi=150)
     plt.close(fig)  # free the figure's memory (several groups are drawn in one run)
     # Progress message on stderr so it doesn't mix with any stdout output.
-    print(f"Wrote {group['fig_dir'] / 'overview_all_samples.png'}", file=sys.stderr)
+    print(f"Wrote {out}", file=sys.stderr)
 
 
 # main: load inputs, then draw the overview figure for the --group sample group.
-#   In:  args from parse_args(): the two sample sheets, combined_metadata.csv
-#        and count_matrix.csv.
-#   Out: overview_all_samples.png in figures/ (group \"all\") or figures/<ip>/.
+#   In:  args from parse_args(): the sample table, plot config,
+#        combined_metadata.csv and count_matrix.csv.
+#   Out: overview_all_samples.png in figures/ (group \"all\") or figures/<value>/.
 def main(args):
-    # Merged, sorted sample sheet (tc_id, library, ip, treatment, replicate) + treatment colours.
-    samples, colors = load_samples(args.samples, args.samples_meta)
+    # Merged, sorted sample table (samples.tsv + metadata + replicate) and the
+    # --colour-index colour column's scheme.
+    samples = load_samples(args.sample_table)
+    colour = colour_scheme(args.colour_index)
     meta = pd.read_csv(args.metadata, dtype=str)  # dtype=str: keep every column as text (IDs stay exact)
     # Series indexed by ref_id whose values are the library name -- a ref_id -> library lookup.
     lib_of_ref = meta.set_index("ref_id")["library"]
     # Raw (unfiltered) peptide x sample count matrix; index_col=0 makes ref_id the row index.
     mat = pd.read_csv(args.count_matrix, index_col=0)
 
-    # figure_groups() returns the "all samples" group plus one group per IP (and creates
+    # figure_groups() returns the "all samples" group plus one group per split value (and creates
     # their output folders); draw one figure per group.
     # Only --group is drawn (Nextflow runs this once per group).
     for group in [select_group(figure_groups(samples, FIG_DIR), args.group)]:
-        plot_overview(mat, lib_of_ref, group, colors)
+        plot_overview(mat, lib_of_ref, group, colour)
 
 
 # Only run main() when executed as a script, not when imported as a module.

@@ -9,11 +9,21 @@
 
 # --- Required -------------------------------------------------------------
 samples:      /path/to/project/samples.tsv        # tab-separated: tc_id, library, sample_prefix
-samples_meta: /path/to/project/samples_meta.csv   # comma-separated: sample, ip, treatment
+samples_meta: /path/to/project/samples_meta.csv   # comma-separated: a `sample` column (the tc_ids) + any others
 fastq_dir:    /path/to/fastq                      # holds <sample_prefix>_L###_R{1,2}_001.fastq.gz
 outdir:       /path/to/project/results_dir        # where results are written
 
+# Figures: which samples_meta columns to use (docs/usage.md, section 1).
+colour_by: treatment      # required; a column, or a list: [treatment, stock]
+
 # --- Optional -------------------------------------------------------------
+# split_by: ip            # also draw every figure once per value, in figures/<value>/
+# group_by: [ip, treatment]   # sample order; default: split_by, then the first colour_by
+# style_by: replicate     # line style / marker key; default: split_by, replicate within a split
+# colours:                # override colours of a colour_by column's values
+#   treatment: {Vir3 only: black, Phage & beads: grey}
+# level_order:            # fix the order of a column's values (colours, legends, sorting)
+#   treatment: [Vir3 only, Phage & beads]
 # lanes: [L001, L002]     # default: every lane found for each sample
 # save_bam: true          # also publish each sample's aligned-reads BAM
 # protect_dirs:           # folders the pipeline must never write into

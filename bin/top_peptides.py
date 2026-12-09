@@ -2,15 +2,16 @@
 """Peptide-level views of the count matrix:
   1. top_variable_heatmap.png -- the N most variable peptides (by variance
      of log10(CPM + 1) across the group's samples), rows clustered,
-     columns in treatment order with a treatment colour strip. Drawn once
-     for all samples (results/figures/) and once per IP condition
-     (results/figures/<ip>/, see sample_groups.py), each group picking its
-     own top N.
+     columns in plotting order (group_by) under one colour strip per
+     colour_by column. Drawn once for all samples (results/figures/) and
+     once per split_by value (results/figures/<value>/, see
+     phipseq_samples.py), each group picking its own top N.
   2. results/top_abundant_peptides.csv -- the N most abundant peptides in
      each sample (long format: one row per sample x rank), with read-pair
      count, CPM, fraction of the sample's reads and peptide annotation;
      results/top_abundant_peptides_wide.csv -- the same as a rank x sample
-     grid of short peptide labels, for scanning by eye.
+     grid of short peptide labels, for scanning by eye. Both carry the
+     split_by and colour_by values (columns / header) of each sample.
 
 The heatmap applies the matrix filter within each group, on that group's
 samples only (phipseq_filters.passes_filter); the tables use the
@@ -20,16 +21,16 @@ as before filtering -- since sequencing depth differs several-fold between
 samples.
 
 Usage (normally run by Nextflow):
-  top_peptides.py heatmap --group <all|ip> [options]   # one figure group's heatmap
+  top_peptides.py heatmap --group <all|value> [options]   # one figure group's heatmap
   top_peptides.py tables [options]                     # the two top-abundant tables
 Outputs are written relative to the current directory: figures/ (group
-"all") or figures/<ip>/ for the heatmap, the working directory for the
+"all") or figures/<value>/ for the heatmap, the working directory for the
 tables.
 
-Ported from scripts/top_peptides.py. Changed: the config block (JSON files
-+ run_dir -> argparse) and main(), split into one function per subcommand
-(the code inside is the same, in the same order). Every other function is
-unchanged.
+Ported from scripts/top_peptides.py (which differential_enrichment.py still
+imports). Changed: the config block (JSON files + run_dir -> argparse),
+main(), split into one function per subcommand, and the fixed ip/treatment
+columns, replaced by the configurable figure roles (phipseq_samples.py).
 """
 # --- Imports -----------------------------------------------------------------
 import argparse  # command-line parsing (replaces the JSON config files)
@@ -45,6 +46,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.colors as mcolors  # colour-name/tuple -> RGBA conversion
 import matplotlib.pyplot as plt  # the plotting interface (figures, axes)
+from matplotlib.lines import Line2D  # blank legend entries that pad the colour blocks
 # make_axes_locatable lets us attach extra thin axes (colour strip, colorbar)
 # to the sides of the heatmap axes, sized in inches and aligned to it.
 from mpl_toolkits.axes_grid1 import make_axes_locatable
@@ -58,15 +60,15 @@ from scipy.cluster.hierarchy import leaves_list, linkage
 # set once configure() runs, so it is copied from the module there.
 import phipseq_filters
 from phipseq_filters import passes_filter
-# Shared sample-sheet loading, figure grouping (all samples / per IP) and
+# Shared sample-table loading, figure grouping (all samples / per split value) and
 # label/legend helpers, so every figure tool looks the same.
 import phipseq_samples
-from phipseq_samples import (figure_groups, load_samples, number, sample_label, select_group,
-                             treatment_legend_handles)
+from phipseq_samples import (color_of, colour_legend_handles, colour_schemes, figure_groups, load_samples,
+                             number, sample_label, select_group, table_columns)
 
 # Module-level settings used by the functions below, set by configure() from
 # the command line; the placeholders here just document what each one is.
-FIG_DIR = Path("figures")  # all-samples heatmap here; per-IP ones in FIG_DIR/<ip>/
+FIG_DIR = Path("figures")  # all-samples heatmap here; per-split ones in FIG_DIR/<value>/
 N_TOP_VARIABLE = None  # heatmap rows per group
 N_TOP_ABUNDANT = None  # table rows per sample
 HEATMAP_TICK_FONTSIZE = None  # base size; x labels use 75% of it
@@ -86,7 +88,7 @@ def parse_args(argv=None):
         phipseq_filters.add_args(sp)
         sp.add_argument("--metadata", required=True, help="combined_metadata.csv from build_reference.py")
         sp.add_argument("--count-matrix", default="count_matrix.csv", help="raw count matrix")
-    ph.add_argument("--group", required=True, help='figure group to draw: "all" or an ip')
+    ph.add_argument("--group", required=True, help='figure group to draw: "all" or a split_by value')
     ph.add_argument("--heatmap-n-top-variable-peptides", type=int, required=True)
     ph.add_argument("--heatmap-tick-fontsize", type=number, required=True)
     pt.add_argument("--count-matrix-filtered", default="count_matrix_filtered.csv")
@@ -119,8 +121,8 @@ COL_WIDTH_IN = 0.35  # inches per sample column
 # short_name(text, max_len, strip_parens=True) -> str
 #   In:  an annotation string (organism/protein name; may be NaN), max length.
 #   Out: a tidied, length-capped label ("unknown" if missing).
-#   Used by peptide_label() here and imported by differential_enrichment.py
-#   (volcano annotations, organism bar-chart labels).
+#   Used by peptide_label() here. (scripts/top_peptides.py, a copy, is
+#   imported by differential_enrichment.py.)
 # ---------------------------------------------------------------------------
 def short_name(text, max_len, strip_parens=True):
     """Annotation trimmed for an axis label: underscores -> spaces, then
@@ -142,8 +144,7 @@ def short_name(text, max_len, strip_parens=True):
 # ---------------------------------------------------------------------------
 # peptide_label(ann) -> str like "source_id | organism | protein start-end"
 #   In:  one peptide's annotation row (a Series from combined_metadata.csv).
-#   Used for heatmap row labels and table columns here, and imported by
-#   differential_enrichment.py for its per-contrast tables.
+#   Used for heatmap row labels and table columns here.
 # ---------------------------------------------------------------------------
 def peptide_label(ann):
     """Short one-line peptide label, shared by the heatmap rows and the tables."""
@@ -190,22 +191,22 @@ def cpm_matrix(mat_filtered, mat_raw, lib_of_ref, samples):
 
 
 # ---------------------------------------------------------------------------
-# draw_peptide_heatmap(values, meta, group, colors, title, out_path,
+# draw_peptide_heatmap(values, meta, group, colours, title, out_path,
 #                      cbar_label="log10(CPM + 1)") -> None (writes a PNG)
 #   In:  values = peptides x samples DataFrame of values to colour (normally
 #        log10(CPM + 1)); meta = annotation indexed by ref_id; group = a
-#        figure-group dict (needs "samples" and "name"); colors = treatment ->
-#        colour; title; out_path = PNG to write.
-#   Out: the heatmap PNG -- rows clustered, columns in sample order, a
-#        treatment colour strip on top, a colorbar on the left, peptide
-#        labels on the right.
-#   Called by plot_top_variable_heatmap() here and by
-#   differential_enrichment.plot_enriched_heatmap().
+#        figure-group dict (needs "samples" and "name"); colours = one colour
+#        scheme per colour_by column (phipseq_samples.colour_schemes);
+#        title; out_path = PNG to write.
+#   Out: the heatmap PNG -- rows clustered, columns in sample order, one
+#        colour strip per colour column on top, a colorbar on the left,
+#        peptide labels on the right.
+#   Called by plot_top_variable_heatmap().
 # ---------------------------------------------------------------------------
-def draw_peptide_heatmap(values, meta, group, colors, title, out_path, cbar_label="log10(CPM + 1)"):
+def draw_peptide_heatmap(values, meta, group, colours, title, out_path, cbar_label="log10(CPM + 1)"):
     """Peptides x samples heatmap (rows clustered, columns in the group's
-    sample order under a treatment colour strip, rows labelled with
-    peptide_label). Shared with differential_enrichment.py."""
+    sample order under one colour strip per colour column, rows labelled
+    with peptide_label)."""
     samples = group["samples"]  # sample-sheet rows for this group, in plotting order
     values = values[samples["tc_id"]]  # select + reorder columns to match that order
     # Cluster rows only when there are enough to make ordering meaningful.
@@ -237,37 +238,57 @@ def draw_peptide_heatmap(values, meta, group, colors, title, out_path, cbar_labe
 
     # Divider carves extra axes off the heatmap's edges, aligned with it.
     divider = make_axes_locatable(ax)
-    # Thin (0.25 in) strip above the heatmap; sharex keeps its columns aligned.
-    ax_top = divider.append_axes("top", size=0.25, pad=0.05, sharex=ax)
-    # One RGBA colour per sample (its treatment colour) -> array of shape (n_cols, 4).
-    strip = np.array([mcolors.to_rgba(colors[t]) for t in samples["treatment"]])
-    # np.newaxis adds a row dimension -> (1, n_cols, 4): a 1-pixel-high RGBA
-    # image that imshow shows directly (RGBA arrays need no colormap).
-    ax_top.imshow(strip[np.newaxis, :, :], aspect="auto")
-    ax_top.set_yticks([])  # no y ticks on the strip
-    ax_top.tick_params(axis="x", bottom=False, labelbottom=False)  # nor x ticks/labels
-    ax_top.set_title(title, fontsize=11)  # the title sits above the strip
+    # One thin (0.25 in) strip above the heatmap per colour column; sharex
+    # keeps its columns aligned. Each strip is added above the previous one,
+    # so the columns go in last-first and the first ends up top-most.
+    tops = []
+    for colour in reversed(colours):
+        ax_top = divider.append_axes("top", size=0.25, pad=0.05, sharex=ax)
+        tops.insert(0, ax_top)
+        # One RGBA colour per sample -> array of shape (n_cols, 4).
+        strip = np.array([mcolors.to_rgba(color_of(srow, colour)) for _, srow in samples.iterrows()])
+        # np.newaxis adds a row dimension -> (1, n_cols, 4): a 1-pixel-high RGBA
+        # image that imshow shows directly (RGBA arrays need no colormap).
+        ax_top.imshow(strip[np.newaxis, :, :], aspect="auto")
+        ax_top.set_yticks([])  # no y ticks on the strip
+        ax_top.tick_params(axis="x", bottom=False, labelbottom=False)  # nor x ticks/labels
+        if len(colours) > 1:
+            # Name the strip, on its left.
+            ax_top.set_ylabel(colour["column"], rotation=0, ha="right", va="center",
+                              fontsize=HEATMAP_TICK_FONTSIZE * 0.75)
+    tops[0].set_title(title, fontsize=11)  # the title sits above the top-most strip
 
     # Narrow axes on the left for the colorbar (0.6 in gap, clear of the heatmap).
     cax = divider.append_axes("left", size=0.2, pad=0.6)
     fig.colorbar(im, cax=cax, label=cbar_label)  # colour scale for the heatmap values
     cax.yaxis.set_ticks_position("left")  # colorbar ticks on its outer (left) side
     cax.yaxis.set_label_position("left")  # and its label too
-    # below the sample tick labels, clear of the long peptide labels on the right
-    # [1:] drops the "— treatment —" header entry (legend title used instead).
+    # below the sample tick labels, clear of the long peptide labels on the right.
     # bbox_to_anchor y is in axes fractions: -0.02 minus roughly 2.2 inches
     # expressed as a fraction of figure height (approximates the label space).
-    ax.legend(handles=treatment_legend_handles(samples, colors)[1:], title="treatment", loc="upper center",
-              bbox_to_anchor=(0.5, -0.02 - 2.2 / fig.get_figheight()), ncol=3, fontsize=9)
+    anchor = (0.5, -0.02 - 2.2 / fig.get_figheight())
+    if len(colours) == 1:
+        # [1:] drops the "— <column> —" header entry (legend title used instead).
+        ax.legend(handles=colour_legend_handles(samples, colours[0])[1:], title=colours[0]["column"],
+                  loc="upper center", bbox_to_anchor=anchor, ncol=3, fontsize=9)
+    else:
+        # One legend column per colour column: each block (header + levels) is
+        # padded with blank entries to the same length, and the legend fills
+        # column by column, so each block lands in its own column.
+        blocks = [colour_legend_handles(samples, colour) for colour in colours]
+        height = max(len(b) for b in blocks)
+        handles = [h for b in blocks for h in b + [Line2D([], [], linestyle="", label="")] * (height - len(b))]
+        ax.legend(handles=handles, loc="upper center", bbox_to_anchor=anchor, ncol=len(colours), fontsize=9)
     fig.savefig(out_path, dpi=150, bbox_inches="tight")  # "tight" includes outside legend/labels
     plt.close(fig)  # release memory
     print(f"Wrote {out_path}", file=sys.stderr)  # progress message
 
 
 # ---------------------------------------------------------------------------
-# plot_top_variable_heatmap(log_cpm, mat_raw, meta, group, colors) -> None
+# plot_top_variable_heatmap(log_cpm, mat_raw, meta, group, colours) -> None
 #   In:  log_cpm = log10(CPM + 1) for all own-library peptides x all samples;
-#        mat_raw = raw counts (for the within-group filter); meta, group, colors.
+#        mat_raw = raw counts (for the within-group filter); meta, group,
+#        colours (one colour scheme per colour_by column).
 #   Out: <group fig_dir>/top_variable_heatmap.png via draw_peptide_heatmap().
 #   Called by main() once per figure group.
 #
@@ -276,7 +297,7 @@ def draw_peptide_heatmap(values, meta, group, colors, title, out_path, cbar_labe
 # the huge dynamic range (so a few very abundant peptides don't dominate the
 # variance) and the +1 avoids log10(0).
 # ---------------------------------------------------------------------------
-def plot_top_variable_heatmap(log_cpm, mat_raw, meta, group, colors):
+def plot_top_variable_heatmap(log_cpm, mat_raw, meta, group, colours):
     samples = group["samples"]  # this group's samples
     sub = log_cpm[samples["tc_id"]]  # keep only this group's columns
     # Within-group low-count filter: passes_filter returns a boolean Series
@@ -291,7 +312,7 @@ def plot_top_variable_heatmap(log_cpm, mat_raw, meta, group, colors):
     title = (f"Top {len(top)} most variable peptides{group['title_suffix']}\n"
              f"(variance of log10(CPM + 1) among {n_eligible} peptides with {GROUP_FILTER_DESCRIPTION}; "
              "rows clustered)")
-    draw_peptide_heatmap(top, meta, group, colors, title, group["fig_dir"] / "top_variable_heatmap.png")
+    draw_peptide_heatmap(top, meta, group, colours, title, group["fig_dir"] / "top_variable_heatmap.png")
 
 
 # ---------------------------------------------------------------------------
@@ -314,8 +335,9 @@ def top_abundant_table(mat, cpm, meta, samples):
             ann = meta.loc[ref_id]  # this peptide's annotation row
             rows.append({
                 "tc_id": tc_id,
-                "ip": srow["ip"],
-                "treatment": srow["treatment"],
+                # The split_by and colour_by columns ({**dict} unpacks a dict's
+                # entries into this one, in order).
+                **{col: srow[col] for col in table_columns()},
                 "rank": rank,
                 "ref_id": ref_id,
                 "peptide_label": peptide_label(ann),  # short human-readable label
@@ -335,8 +357,8 @@ def top_abundant_table(mat, cpm, meta, samples):
 
 # ---------------------------------------------------------------------------
 # main_heatmap(args) -- `heatmap` subcommand.
-#   In:  args from parse_args(): the two sample sheets, combined_metadata.csv
-#        and count_matrix.csv (written by summarize.py count-matrix).
+#   In:  args from parse_args(): the sample table, plot config,
+#        combined_metadata.csv and count_matrix.csv (written by summarize.py count-matrix).
 #   Out: top_variable_heatmap.png for the --group figure group.
 # main_tables(args) -- `tables` subcommand.
 #   In:  as above, plus count_matrix_filtered.csv.
@@ -344,8 +366,8 @@ def top_abundant_table(mat, cpm, meta, samples):
 # (The old main() did both in one run.)
 # ---------------------------------------------------------------------------
 def main_heatmap(args):
-    # samples: merged, plot-ordered sample sheet; colors: treatment -> colour.
-    samples, colors = load_samples(args.samples, args.samples_meta)
+    # samples: merged, plot-ordered sample table.
+    samples = load_samples(args.sample_table)
     # Annotation table, all columns as text, indexed by ref_id for fast lookups.
     meta = pd.read_csv(args.metadata, dtype=str).set_index("ref_id")
     lib_of_ref = meta["library"]  # Series: ref_id -> library name
@@ -367,11 +389,11 @@ def main_heatmap(args):
     # log10(CPM + 1), element-wise. CPM is computed per sample column, so
     # using only the group's samples gives the same values as using all.
     log_cpm_raw = np.log10(cpm_matrix(mat_raw, mat_raw, lib_of_ref, group_samples) + 1)
-    plot_top_variable_heatmap(log_cpm_raw, mat_raw, meta, group, colors)
+    plot_top_variable_heatmap(log_cpm_raw, mat_raw, meta, group, colour_schemes())
 
 
 def main_tables(args):
-    samples, colors = load_samples(args.samples, args.samples_meta)
+    samples = load_samples(args.sample_table)
     meta = pd.read_csv(args.metadata, dtype=str).set_index("ref_id")
     lib_of_ref = meta["library"]  # Series: ref_id -> library name
     # Raw counts (every peptide) and the all-sample filtered counts; the first
@@ -397,8 +419,10 @@ def main_tables(args):
     # Reshape long -> wide: one row per rank, one column per sample, cells =
     # peptide labels; [samples["tc_id"]] puts columns in plotting order.
     wide = table.pivot(index="rank", columns="tc_id", values="peptide_label")[samples["tc_id"]]
-    # Friendlier column headers: "<ip> <treatment> <tc_id>" (same order as above).
-    wide.columns = [f"{srow['ip']} {srow['treatment']} {srow['tc_id']}" for _, srow in samples.iterrows()]
+    # Friendlier column headers: the sample's split_by and colour_by values,
+    # then its tc_id, e.g. "IP4 Vir3 only PhIP_Seq1_5" (same order as above).
+    wide.columns = [" ".join([srow[col] for col in table_columns()] + [srow["tc_id"]])
+                    for _, srow in samples.iterrows()]
     wide.to_csv("top_abundant_peptides_wide.csv")  # keeps "rank" as the first column
     print(f"Wrote {out} and top_abundant_peptides_wide.csv", file=sys.stderr)
 
