@@ -91,6 +91,7 @@ workflow {
     def (rows, plan) = validateInputs()
     log.info "PhIP-seq QC: ${rows.size()} samples, figure groups ${plan.groups.join(', ')}, outdir ${params.outdir}"
     log.info "  figures: ${plan.summary}"
+    if (plan.top_detected) log.info "  top-detected heatmaps: ${plan.top_detected}"
 
     rows.groupBy { it.lanes.join('+') }.each { lanes, rs ->
         log.info "  lanes ${lanes}: ${rs.size()} sample(s) (${rs*.tc_id.join(', ')})"
@@ -110,5 +111,6 @@ workflow {
         plan.config,
         plan.groups,
         plan.colours,
+        plan.top_detected != null,
     )
 }

@@ -24,6 +24,8 @@ colour_by: treatment      # required; a column, or a list: [treatment, stock]
 #   treatment: {Vir3 only: black, Phage & beads: grey}
 # level_order:            # fix the order of a column's values (colours, legends, sorting)
 #   treatment: [Vir3 only, Phage & beads]
+# top_detected_control: Phage & beads   # per-treatment top-25 heatmaps next to this control
+# top_detected_exclude_samples: {include: [N]}   # samples to leave out of them
 # lanes: [L001, L002]     # default: every lane found for each sample
 # save_bam: true          # also publish each sample's aligned-reads BAM
 # protect_dirs:           # folders the pipeline must never write into

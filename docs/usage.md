@@ -148,6 +148,10 @@ relative paths against the folder you launch from, not the params file.
 | `colour_by` | **required**; column(s) of `samples_meta.csv` to colour figures by (section 1) |
 | `split_by`, `group_by`, `style_by` | optional figure roles (section 1) |
 | `colours`, `level_order` | optional per-column colour overrides and value order (section 1) |
+| `top_detected_control` | optional; value(s) of the treatment column that are the control, e.g. `Phage & beads`. Turns on the top-detected heatmaps (below) |
+| `top_detected_by` | the treatment column for those heatmaps; a `colour_by` column. Default: the first `colour_by` |
+| `top_detected_exclude_samples` | samples left out of those heatmaps, as `{column: [values]}`, e.g. `{include: [N]}` |
+| `top_detected_n_peptides` | peptides per top-detected heatmap. Default 25 |
 | `meta_id_col` | the `samples_meta.csv` column holding the `tc_id`s. Default `sample` |
 | `fastq_dir` | **required**; the FASTQ folder |
 | `outdir` | **required**; where results go (can instead be given as `--outdir` on the command line) |
@@ -162,6 +166,16 @@ Every analysis setting is also a param, with its default in
 settings and thread counts. Set any of them in the params file, or on the
 command line as `--<name> <value>`. [methods.md](methods.md) explains what
 they do. Leave them at their defaults unless you mean to change the method.
+
+**Top-detected heatmaps.** Set `top_detected_control` to draw, for every
+treatment, its 25 peptides with the highest mean CPM across its replicates
+next to the control samples. They are drawn for all samples and for each
+`split_by` value, using the controls of the same group. For example:
+
+```yaml
+top_detected_control: Vir3+Beads
+top_detected_exclude_samples: {include: [N]}   # leave out samples with include = N
+```
 
 ## 4. Running
 
@@ -209,6 +223,7 @@ sbatch $PHIPSEQ_REPO_DIR/run_nextflow.sbatch -profile crick -params-file params.
 │   ├── sample_metadata.csv          # the cleaned metadata, in plotting order
 │   ├── top_abundant_peptides.csv, top_abundant_peptides_wide.csv
 │   └── figures/{*.png, pca_scores.csv}, figures/<split_by value>/{same}
+│       └── top_detected/{top_detected_<treatment>.png, top_detected_peptides.csv}   (with top_detected_control)
 ├── logs/<step>/*.log      # each Python step's messages (filter report, QC table, PCA notes)
 └── pipeline_info/         # Nextflow execution report, timeline, trace, DAG
 ```

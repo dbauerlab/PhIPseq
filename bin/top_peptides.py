@@ -12,6 +12,13 @@
      results/top_abundant_peptides_wide.csv -- the same as a rank x sample
      grid of short peptide labels, for scanning by eye. Both carry the
      split_by and colour_by values (columns / header) of each sample.
+  3. top_detected/top_detected_<treatment>.png -- optional (on when the
+     pipeline's top_detected_control is set): for each treatment, the N
+     peptides with the highest mean CPM over its replicates, rows in rank
+     order, its samples next to the control samples of the same figure
+     group and library. top_detected/top_detected_peptides.csv holds the
+     values behind them (one row per peptide x sample). Drawn per figure
+     group, like the top-variable heatmap.
 
 The heatmap applies the matrix filter within each group, on that group's
 samples only (phipseq_filters.passes_filter); the tables use the
@@ -23,6 +30,7 @@ samples.
 Usage (normally run by Nextflow):
   top_peptides.py heatmap --group <all|value> [options]   # one figure group's heatmap
   top_peptides.py tables [options]                     # the two top-abundant tables
+  top_peptides.py detected --group <all|value> [options]  # one group's top-detected heatmaps
 Outputs are written relative to the current directory: figures/ (group
 "all") or figures/<value>/ for the heatmap, the working directory for the
 tables.
@@ -71,6 +79,7 @@ from phipseq_samples import (color_of, colour_legend_handles, colour_schemes, fi
 FIG_DIR = Path("figures")  # all-samples heatmap here; per-split ones in FIG_DIR/<value>/
 N_TOP_VARIABLE = None  # heatmap rows per group
 N_TOP_ABUNDANT = None  # table rows per sample
+N_TOP_DETECTED = None  # top-detected heatmap rows per treatment
 HEATMAP_TICK_FONTSIZE = None  # base size; x labels use 75% of it
 GROUP_FILTER_DESCRIPTION = None  # copied from phipseq_filters by configure()
 
@@ -83,24 +92,34 @@ def parse_args(argv=None):
     sub = p.add_subparsers(dest="command", required=True)
     ph = sub.add_parser("heatmap", help="top_variable_heatmap.png for one figure group")
     pt = sub.add_parser("tables", help="top_abundant_peptides.csv and top_abundant_peptides_wide.csv")
+    pd_ = sub.add_parser("detected", help="top_detected/ heatmaps (one per treatment) for one figure group")
     for sp in (ph, pt):
         phipseq_samples.add_args(sp)
         phipseq_filters.add_args(sp)
+    # `detected` applies no low-count filter, so it takes no filter options.
+    phipseq_samples.add_args(pd_)
+    for sp in (ph, pt, pd_):
         sp.add_argument("--metadata", required=True, help="combined_metadata.csv from build_reference.py")
         sp.add_argument("--count-matrix", default="count_matrix.csv", help="raw count matrix")
-    ph.add_argument("--group", required=True, help='figure group to draw: "all" or a split_by value')
+    for sp in (ph, pd_):
+        sp.add_argument("--group", required=True, help='figure group to draw: "all" or a split_by value')
+        sp.add_argument("--heatmap-tick-fontsize", type=number, required=True)
     ph.add_argument("--heatmap-n-top-variable-peptides", type=int, required=True)
-    ph.add_argument("--heatmap-tick-fontsize", type=number, required=True)
     pt.add_argument("--count-matrix-filtered", default="count_matrix_filtered.csv")
     pt.add_argument("--top-abundant-n-peptides", type=int, required=True)
+    pd_.add_argument("--top-detected-n-peptides", type=int, required=True)
     return p.parse_args(argv)
 
 
 # configure: copy the command-line settings into the module-level names above
 # (and into the helper modules). `global` rebinds module-level names.
 def configure(args):
-    global N_TOP_VARIABLE, N_TOP_ABUNDANT, HEATMAP_TICK_FONTSIZE, GROUP_FILTER_DESCRIPTION
+    global N_TOP_VARIABLE, N_TOP_ABUNDANT, N_TOP_DETECTED, HEATMAP_TICK_FONTSIZE, GROUP_FILTER_DESCRIPTION
     phipseq_samples.configure_from_args(args)
+    if args.command == "detected":
+        N_TOP_DETECTED = args.top_detected_n_peptides
+        HEATMAP_TICK_FONTSIZE = args.heatmap_tick_fontsize
+        return
     phipseq_filters.configure_from_args(args)
     GROUP_FILTER_DESCRIPTION = phipseq_filters.GROUP_FILTER_DESCRIPTION
     if args.command == "heatmap":
@@ -198,12 +217,15 @@ def cpm_matrix(mat_filtered, mat_raw, lib_of_ref, samples):
 #        figure-group dict (needs "samples" and "name"); colours = one colour
 #        scheme per colour_by column (phipseq_samples.colour_schemes);
 #        title; out_path = PNG to write.
+#        cluster_rows: False keeps the rows in the given order;
+#        split_at: column index before which to draw a separating line.
 #   Out: the heatmap PNG -- rows clustered, columns in sample order, one
 #        colour strip per colour column on top, a colorbar on the left,
 #        peptide labels on the right.
-#   Called by plot_top_variable_heatmap().
+#   Called by plot_top_variable_heatmap() and plot_top_detected().
 # ---------------------------------------------------------------------------
-def draw_peptide_heatmap(values, meta, group, colours, title, out_path, cbar_label="log10(CPM + 1)"):
+def draw_peptide_heatmap(values, meta, group, colours, title, out_path, cbar_label="log10(CPM + 1)",
+                         cluster_rows=True, split_at=None):
     """Peptides x samples heatmap (rows clustered, columns in the group's
     sample order under one colour strip per colour column, rows labelled
     with peptide_label)."""
@@ -215,7 +237,7 @@ def draw_peptide_heatmap(values, meta, group, colours, title, out_path, cbar_lab
     # distance); optimal_ordering=True flips branches so neighbouring leaves
     # are as similar as possible. leaves_list() gives the resulting row order,
     # and .iloc reorders the rows by position.
-    if len(values) > 2:
+    if cluster_rows and len(values) > 2:
         values = values.iloc[leaves_list(linkage(values.to_numpy(), method="average", metric="euclidean",
                                                  optimal_ordering=True))]
     n_rows, n_cols = values.shape  # peptides, samples
@@ -235,6 +257,9 @@ def draw_peptide_heatmap(values, meta, group, colours, title, out_path, cbar_lab
     # Peptide labels in the (clustered) row order.
     ax.set_yticklabels(peptide_labels(meta, values.index), fontsize=ROW_LABEL_FONTSIZE)
     ax.yaxis.tick_right()  # put the (long) peptide labels on the right-hand side
+    if split_at is not None:
+        # A white line between two column blocks (e.g. treatment | control).
+        ax.axvline(split_at - 0.5, color="white", linewidth=2)
 
     # Divider carves extra axes off the heatmap's edges, aligned with it.
     divider = make_axes_locatable(ax)
@@ -392,6 +417,136 @@ def main_heatmap(args):
     plot_top_variable_heatmap(log_cpm_raw, mat_raw, meta, group, colour_schemes())
 
 
+# ---------------------------------------------------------------------------
+# top_detected(mat_raw, lib_of_ref, treat, control) -> (cpm, top)
+#   In:  mat_raw = raw counts; lib_of_ref = ref_id -> library; treat /
+#        control = sample-table rows of one treatment and of the control,
+#        all from one library.
+#   Out: cpm = own-library peptides x (treatment then control samples) CPM;
+#        top = the N_TOP_DETECTED peptides with the highest mean CPM over
+#        the treatment samples (ties broken by ref_id; peptides the
+#        treatment never saw are left out), as a Series ref_id -> mean CPM,
+#        highest first.
+#   Called by main_detected().
+# ---------------------------------------------------------------------------
+def top_detected(mat_raw, lib_of_ref, treat, control):
+    samples = pd.concat([treat, control])
+    cpm = cpm_matrix(mat_raw, mat_raw, lib_of_ref, samples)
+    mean = cpm[treat["tc_id"]].mean(axis=1)
+    mean = mean[mean > 0]
+    # Sort by mean (high first), then ref_id, so equal means keep a fixed order.
+    # (Plain lists: the index is named ref_id, which a column may not share.)
+    order = pd.DataFrame({"mean": mean.to_numpy(), "ref": list(mean.index)}).sort_values(
+        ["mean", "ref"], ascending=[False, True])
+    return cpm, mean.loc[order["ref"].head(N_TOP_DETECTED)]
+
+
+# ---------------------------------------------------------------------------
+# top_detected_rows(treatment, library, cpm, top, mat_raw, meta, treat, control)
+#   -> list of dicts, one per (peptide, sample): the rows of
+#      top_detected_peptides.csv for one heatmap.
+#   Called by main_detected().
+# ---------------------------------------------------------------------------
+def top_detected_rows(treatment, library, cpm, top, mat_raw, meta, treat, control):
+    mean_control = cpm.loc[top.index, control["tc_id"]].mean(axis=1)
+    rows = []
+    for rank, (ref_id, mean_treat) in enumerate(top.items(), start=1):
+        ann = meta.loc[ref_id]
+        for role, block in (("treatment", treat), ("control", control)):
+            for tc_id in block["tc_id"]:
+                rows.append({
+                    "treatment": treatment,
+                    "library": library,
+                    "rank": rank,
+                    "ref_id": ref_id,
+                    "peptide_label": peptide_label(ann),
+                    "mean_cpm_treatment": mean_treat,
+                    "mean_cpm_control": mean_control[ref_id],
+                    "tc_id": tc_id,
+                    "role": role,
+                    "read_pairs": int(mat_raw.at[ref_id, tc_id]),
+                    "cpm": cpm.at[ref_id, tc_id],
+                    "organism": ann["organism"],
+                    "protein_name": ann["protein_name"],
+                    "start": ann["start"],
+                    "end": ann["end"],
+                    "peptide_aa": ann["peptide_aa"],
+                })
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# main_detected(args) -- `detected` subcommand.
+#   In:  args from parse_args(): the sample table, plot config (its
+#        top_detected entry, written by sample_metadata.nf), combined_metadata.csv
+#        and count_matrix.csv.
+#   Out: for the --group figure group, <fig_dir>/top_detected/
+#        top_detected_<treatment>.png (one per treatment with samples in the
+#        group) and top_detected_peptides.csv (the values behind them).
+#
+# Each treatment's samples are drawn next to the group's control samples
+# (same split_by value, same library). Samples left out by
+# top_detected_exclude_samples are not in config["top_detected"]["samples"]
+# and so take no part. No low-count filter: the top peptides of a treatment
+# are well above it.
+# ---------------------------------------------------------------------------
+def main_detected(args):
+    td = phipseq_samples.CONFIG.get("top_detected")
+    if not td:
+        sys.exit("ERROR: the plot config has no top_detected entry (set --top_detected_control)")
+    samples = load_samples(args.sample_table)
+    meta = pd.read_csv(args.metadata, dtype=str).set_index("ref_id")
+    lib_of_ref = meta["library"]
+    mat_raw = pd.read_csv(args.count_matrix, index_col=0)
+
+    group = select_group(figure_groups(samples, FIG_DIR), args.group)
+    column = td["column"]
+    kept = group["samples"][group["samples"]["tc_id"].isin(td["samples"])].reset_index(drop=True)
+    control_all = kept[kept[column].isin(td["control"])]
+    control_name = " + ".join(td["control"])
+    if control_all.empty:
+        print(f"Skipping top-detected heatmaps for {group['name']}: no {control_name} samples in this group.",
+              file=sys.stderr)
+        return
+    colours = colour_schemes()
+    out_dir = group["fig_dir"] / "top_detected"
+    rows = []
+    for t in td["treatments"]:
+        treat_all = kept[kept[column] == t["value"]]
+        if treat_all.empty:
+            print(f"Skipping {t['value']} in {group['name']}: no samples in this group.", file=sys.stderr)
+            continue
+        libraries = list(dict.fromkeys(treat_all["library"]))
+        for library in libraries:
+            treat = treat_all[treat_all["library"] == library]
+            control = control_all[control_all["library"] == library]
+            if control.empty:
+                print(f"Skipping {t['value']} ({library}) in {group['name']}: no {control_name} samples "
+                      f"from library {library}.", file=sys.stderr)
+                continue
+            cpm, top = top_detected(mat_raw, lib_of_ref, treat, control)
+            if top.empty:
+                print(f"Skipping {t['value']} ({library}) in {group['name']}: no reads.", file=sys.stderr)
+                continue
+            # One heatmap per library only when the treatment spans several.
+            suffix = f"_{library}" if len(libraries) > 1 else ""
+            out_dir.mkdir(parents=True, exist_ok=True)
+            cols = pd.concat([treat, control]).reset_index(drop=True)
+            values = np.log10(cpm.loc[top.index, cols["tc_id"]] + 1)
+            lib_note = f", {library}" if len(libraries) > 1 else ""
+            title = (f"Top {len(top)} detected peptides: {t['value']} vs {control_name}{group['title_suffix']}\n"
+                     f"(ranked by mean CPM over {len(treat)} {t['value']} sample(s){lib_note}; "
+                     f"rows in rank order; {control_name} on the right)")
+            draw_peptide_heatmap(values, meta, {**group, "samples": cols}, colours, title,
+                                 out_dir / f"top_detected_{t['name']}{suffix}.png",
+                                 cluster_rows=False, split_at=len(treat))
+            rows += top_detected_rows(t["value"], library, cpm, top, mat_raw, meta, treat, control)
+    if rows:
+        out = out_dir / "top_detected_peptides.csv"
+        pd.DataFrame(rows).to_csv(out, index=False)
+        print(f"Wrote {out}", file=sys.stderr)
+
+
 def main_tables(args):
     samples = load_samples(args.sample_table)
     meta = pd.read_csv(args.metadata, dtype=str).set_index("ref_id")
@@ -431,4 +586,4 @@ def main_tables(args):
 if __name__ == "__main__":
     args = parse_args()
     configure(args)
-    {"heatmap": main_heatmap, "tables": main_tables}[args.command](args)
+    {"heatmap": main_heatmap, "tables": main_tables, "detected": main_detected}[args.command](args)

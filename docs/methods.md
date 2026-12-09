@@ -19,6 +19,7 @@ Paths such as `bin/…` are relative to the repo root.
 | 8 | `QC_SUMMARY` | `summarize.py qc-summary` | once |
 | 9 | `CORE_QC_FIGURES`, `COMPLETENESS_FIGURES`, `EVENNESS_FIGURE`, `OVERVIEW_FIGURE`, `TOP_VARIABLE_HEATMAP` | `bin/` figure tools | per figure group |
 | 10 | `TOP_ABUNDANT_TABLES` | `top_peptides.py tables` | once |
+| 11 | `TOP_DETECTED_HEATMAPS` (only with `top_detected_control`) | `top_peptides.py detected` | per figure group |
 
 ```mermaid
 flowchart TD
@@ -41,6 +42,7 @@ flowchart TD
     CM --> FIG[figure processes, per group]
     QS --> FIG
     CM --> TAB[TOP_ABUNDANT_TABLES]
+    CM -.->|top_detected_control set| TD[TOP_DETECTED_HEATMAPS, per group]
 ```
 
 ## Low-count filtering
@@ -321,7 +323,7 @@ checked.
 - The file name is the same in the per-split folders, where it covers only
   that value's samples.
 
-### top_peptides.py (`TOP_VARIABLE_HEATMAP`, `TOP_ABUNDANT_TABLES`)
+### top_peptides.py (`TOP_VARIABLE_HEATMAP`, `TOP_ABUNDANT_TABLES`, `TOP_DETECTED_HEATMAPS`)
 - **Inputs:**
   - sample table, plot config and `combined_metadata.csv`;
   - `count_matrix.csv` for the heatmap and `count_matrix_filtered.csv`
@@ -350,3 +352,41 @@ checked.
   - `results/top_abundant_peptides_wide.csv`: a rank × sample grid of
     labels. Column headers are the sample's `split_by` and `colour_by`
     values, then its `tc_id` (e.g. `IP4 Vir3 only PhIP_Seq1_5`).
+
+**Top-detected heatmaps** (`top_peptides.py detected`). Off unless
+`top_detected_control` is set.
+- **Roles:**
+  - The treatment column is `top_detected_by`. It must be a `colour_by`
+    column; the default is the first one.
+  - The control is the level(s) named in `top_detected_control`, e.g.
+    `Phage & beads` or `Vir3+Beads`.
+  - Every other level with samples is a treatment, except `NA`.
+  - Samples matching `top_detected_exclude_samples` (e.g. `{include: [N]}`)
+    take no part, whether treatment or control.
+  - The pipeline checks all of this at start-up.
+- **Per figure group:** all samples, then each `split_by` value.
+  - Each treatment is drawn next to the control samples of the same
+    group and the same library.
+  - A group with no control samples draws nothing and logs why; so does a
+    treatment with no samples in the group.
+- **Ranking:**
+  - Peptides of the library are ranked by mean CPM over the treatment's
+    samples, then by `ref_id` for ties.
+  - The top N (`top_detected_n_peptides`, 25) with a non-zero mean are
+    kept.
+  - CPM is computed as above, against the sample's raw own-library total.
+  - No low-count filter is applied.
+- **`top_detected/top_detected_<treatment>.png`:**
+  - Cells are log10(CPM + 1).
+  - Rows are in rank order, not clustered.
+  - Columns are the treatment's samples, then a white line, then the
+    control's, each in sample order, under the usual colour strips.
+  - `<treatment>` is the level with characters other than letters, digits
+    and `._+-` replaced by `_`.
+  - A treatment spanning two libraries gets one heatmap per library
+    (`_<library>` suffix).
+- **`top_detected/top_detected_peptides.csv`:** the values behind the
+  group's heatmaps, one row per treatment × rank × sample. Columns:
+  `treatment`, `library`, `rank`, `ref_id`, `peptide_label`,
+  `mean_cpm_treatment`, `mean_cpm_control`, `tc_id`, `role`
+  (`treatment`/`control`), `read_pairs`, `cpm`, and then the annotation.
